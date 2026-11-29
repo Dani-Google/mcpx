@@ -416,7 +416,7 @@ servers:
 How operations map to tools:
 
 - **Name** comes from the `operationId`, or `method_path` (e.g. `get_notes_id`) when there is none. Policies, argument rules and cache rules refer to these names.
-- **Arguments:** path, query and header parameters become arguments. An object JSON request body is flattened into top-level arguments, so **argument rules can constrain body fields** like an amount or a recipient. Any other body is a single `body` argument. Local `$ref`s are inlined, and recursive schemas are cut off safely.
+- **Arguments:** path, query and header parameters become arguments. An object JSON request body is flattened into top-level arguments, so **argument rules can constrain body fields** like an amount or a recipient. Any other body is a single `body` argument. Local `$ref`s are inlined, recursive schemas are cut off safely, and OpenAPI 3.0 schema keywords (`nullable`, boolean `exclusiveMinimum`/`exclusiveMaximum`) are converted to the JSON Schema 2020-12 form MCP clients expect.
 - **Annotations:** HTTP semantics become MCP annotations. `GET` is `readOnlyHint`, and `DELETE`/`PUT` are `destructiveHint`, so clients can tell a lookup from a destructive call.
 - **Errors:** a `4xx` response comes back as a tool result with `isError`, so the model can fix its arguments. An unreachable API, a timeout or a `5xx` is a backend failure (`502`) that counts toward the circuit breaker.
 

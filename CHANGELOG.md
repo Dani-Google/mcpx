@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `transport: openapi`: OpenAPI 3.0 boolean `exclusiveMinimum` /
+  `exclusiveMaximum` are rewritten to the numeric JSON Schema 2020-12 form
+  in generated tool schemas (`minimum: 5, exclusiveMinimum: true` becomes
+  `exclusiveMinimum: 5`). MCP schemas default to 2020-12, where a boolean
+  there is invalid and strict validators reject the whole schema.
+- `transport: openapi`: `default`, `enum`, `const` and `examples` values are
+  copied verbatim instead of being processed as schemas, so example data
+  containing `$ref`, `nullable` or `x-` keys is no longer altered.
+
 ## [0.2.0] - 2026-11-22
 
 The first tagged release. 0.1.0 below was never published as a tag, so this
