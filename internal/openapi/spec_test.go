@@ -306,6 +306,8 @@ func TestSchemaConversionTo202012(t *testing.T) {
 		{"const kept", `{"const":{"x-a":"b"}}`, `{"const":{"x-a":"b"}}`},
 		{"example kept", `{"type":"object","example":{"x-trace":"t"}}`, `{"type":"object","examples":[{"x-trace":"t"}]}`},
 		{"examples kept", `{"examples":[{"$ref":"#/components/schemas/Pet"}]}`, `{"examples":[{"$ref":"#/components/schemas/Pet"}]}`},
+		{"non-numeric bound not moved", `{"minimum":"x","exclusiveMinimum":true}`, `{"minimum":"x"}`},
+		{"dependentRequired kept", `{"dependentRequired":{"x-a":["b"],"example":["c"]}}`, `{"dependentRequired":{"x-a":["b"],"example":["c"]}}`},
 		{"ref still inlined", `{"type":"object","properties":{"p":{"$ref":"#/components/schemas/Pet"}}}`, `{"type":"object","properties":{"p":{"type":"string"}}}`},
 	}
 	for _, tc := range cases {

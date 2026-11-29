@@ -331,7 +331,11 @@ var droppedKeywords = map[string]bool{
 }
 
 // dataKeywords hold instance values rather than subschemas.
-var dataKeywords = map[string]bool{"default": true, "enum": true, "const": true, "examples": true}
+// dependentRequired maps property names to lists of names.
+var dataKeywords = map[string]bool{
+	"default": true, "enum": true, "const": true, "examples": true,
+	"dependentRequired": true,
+}
 
 // namedSchemaKeywords map names (property names, patterns, definition
 // names) to subschemas.
@@ -352,7 +356,7 @@ func exclusiveBound(s map[string]any, exclusive, bound string) {
 		return
 	}
 	delete(s, exclusive)
-	if limit, has := s[bound]; b && has {
+	if limit, isNum := s[bound].(float64); b && isNum {
 		s[exclusive] = limit
 		delete(s, bound)
 	}
