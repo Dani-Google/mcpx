@@ -330,6 +330,38 @@ var droppedKeywords = map[string]bool{
 	"example": true, // rewritten to JSON Schema "examples" below
 }
 
+// dataKeywords hold instance values rather than subschemas.
+// dependentRequired maps property names to lists of names.
+var dataKeywords = map[string]bool{
+	"default": true, "enum": true, "const": true, "examples": true,
+	"dependentRequired": true,
+}
+
+// namedSchemaKeywords map names (property names, patterns, definition
+// names) to subschemas.
+var namedSchemaKeywords = map[string]bool{
+	"properties": true, "patternProperties": true, "dependentSchemas": true,
+	"$defs": true, "definitions": true,
+}
+
+// exclusiveBound rewrites an OpenAPI 3.0 boolean exclusiveMinimum or
+// exclusiveMaximum to the JSON Schema 2020-12 form MCP clients expect.
+// OpenAPI 3.0 takes these keywords from JSON Schema Wright Draft 00, where
+// they are booleans that make "minimum"/"maximum" exclusive (absent or false:
+// inclusive); in 2020-12 the keyword itself holds the numeric limit.
+// Numeric (OpenAPI 3.1) values are left alone.
+func exclusiveBound(s map[string]any, exclusive, bound string) {
+	b, ok := s[exclusive].(bool)
+	if !ok {
+		return
+	}
+	delete(s, exclusive)
+	if limit, isNum := s[bound].(float64); b && isNum {
+		s[exclusive] = limit
+		delete(s, bound)
+	}
+}
+
 func (s *Spec) convert(v any, depth int, seen map[string]bool) any {
 	switch x := v.(type) {
 	case map[string]any:
@@ -351,8 +383,14 @@ func (s *Spec) convert(v any, depth int, seen map[string]bool) any {
 			if droppedKeywords[k] || strings.HasPrefix(k, "x-") {
 				continue
 			}
-			// Under "properties" the keys are property names, not keywords.
-			if k == "properties" {
+			// Instance values are data, not schemas: copy them verbatim so
+			// an example containing "$ref" or "x-" keys is not rewritten.
+			if dataKeywords[k] {
+				out[k] = val
+				continue
+			}
+			// Under these keywords the keys are names, not keywords.
+			if namedSchemaKeywords[k] {
 				if props, ok := val.(map[string]any); ok {
 					cp := make(map[string]any, len(props))
 					for pn, ps := range props {
@@ -369,6 +407,8 @@ func (s *Spec) convert(v any, depth int, seen map[string]bool) any {
 				out["type"] = []any{t, "null"}
 			}
 		}
+		exclusiveBound(out, "exclusiveMinimum", "minimum")
+		exclusiveBound(out, "exclusiveMaximum", "maximum")
 		if ex, ok := x["example"]; ok {
 			if _, has := out["examples"]; !has {
 				out["examples"] = []any{ex}

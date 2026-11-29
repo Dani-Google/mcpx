@@ -281,3 +281,48 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestSchemaConversionTo202012(t *testing.T) {
+	s := &Spec{root: map[string]any{"components": map[string]any{"schemas": map[string]any{
+		"Pet": map[string]any{"type": "string"},
+	}}}}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		// OpenAPI 3.0 takes these from JSON Schema Wright Draft 00, where
+		// they are booleans modifying minimum/maximum; 2020-12 needs numbers.
+		{"exclusive min true", `{"type":"integer","minimum":5,"exclusiveMinimum":true}`, `{"type":"integer","exclusiveMinimum":5}`},
+		{"exclusive max true", `{"type":"number","maximum":1.5,"exclusiveMaximum":true}`, `{"type":"number","exclusiveMaximum":1.5}`},
+		{"exclusive false keeps bound", `{"minimum":0,"exclusiveMinimum":false,"maximum":9,"exclusiveMaximum":false}`, `{"minimum":0,"maximum":9}`},
+		{"exclusive without bound dropped", `{"type":"integer","exclusiveMinimum":true,"exclusiveMaximum":false}`, `{"type":"integer"}`},
+		{"3.1 numeric untouched", `{"type":"integer","minimum":1,"exclusiveMaximum":10}`, `{"type":"integer","minimum":1,"exclusiveMaximum":10}`},
+		{"nested in properties", `{"type":"object","properties":{"age":{"minimum":0,"exclusiveMinimum":true}}}`, `{"type":"object","properties":{"age":{"exclusiveMinimum":0}}}`},
+		{"nested in items", `{"type":"array","items":{"maximum":3,"exclusiveMaximum":true}}`, `{"type":"array","items":{"exclusiveMaximum":3}}`},
+		// Data values are copied verbatim, never treated as schemas.
+		{"default object kept", `{"type":"object","default":{"x-id":1,"$ref":"#/components/schemas/Pet","nullable":true}}`, `{"type":"object","default":{"x-id":1,"$ref":"#/components/schemas/Pet","nullable":true}}`},
+		{"enum values kept", `{"enum":[{"exclusiveMinimum":true,"minimum":1},"a"]}`, `{"enum":[{"exclusiveMinimum":true,"minimum":1},"a"]}`},
+		{"const kept", `{"const":{"x-a":"b"}}`, `{"const":{"x-a":"b"}}`},
+		{"example kept", `{"type":"object","example":{"x-trace":"t"}}`, `{"type":"object","examples":[{"x-trace":"t"}]}`},
+		{"examples kept", `{"examples":[{"$ref":"#/components/schemas/Pet"}]}`, `{"examples":[{"$ref":"#/components/schemas/Pet"}]}`},
+		{"non-numeric bound not moved", `{"minimum":"x","exclusiveMinimum":true}`, `{"minimum":"x"}`},
+		{"dependentRequired kept", `{"dependentRequired":{"x-a":["b"],"example":["c"]}}`, `{"dependentRequired":{"x-a":["b"],"example":["c"]}}`},
+		{"ref still inlined", `{"type":"object","properties":{"p":{"$ref":"#/components/schemas/Pet"}}}`, `{"type":"object","properties":{"p":{"type":"string"}}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var in, want any
+			if err := json.Unmarshal([]byte(tc.in), &in); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
+				t.Fatal(err)
+			}
+			got := s.schemaOf(in)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("schemaOf(%s)\n got  %s\n want %s", tc.in, mustJSON(t, got), tc.want)
+			}
+		})
+	}
+}
