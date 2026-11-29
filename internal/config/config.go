@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -219,6 +220,10 @@ type OpenAPIConfig struct {
 	// MaxResponseBytes caps the API response returned to the client
 	// (default 1 MiB); longer responses are truncated with a note.
 	MaxResponseBytes int64 `yaml:"max_response_bytes"`
+	// AllowHTTPSpec permits fetching spec over plain http from a host that
+	// is not loopback. Off by default: tool names and descriptions come from
+	// the spec, so anyone on the network path could poison them.
+	AllowHTTPSpec bool `yaml:"allow_http_spec"`
 
 	// Parsed is the loaded spec, filled in by Validate so the gateway does
 	// not read the file a second time.
@@ -254,11 +259,14 @@ func IsSpecURL(s string) bool {
 // LoadOpenAPISpec reads and parses an OpenAPI document from a file path or
 // an http(s) URL. YAML documents are converted to JSON first; JSON is valid
 // YAML, so either format works.
-func LoadOpenAPISpec(path string) (*openapi.Spec, error) {
+//
+// A URL that is plain http and not loopback is refused unless allowHTTP is
+// set; the same rule applies to every redirect.
+func LoadOpenAPISpec(path string, allowHTTP bool) (*openapi.Spec, error) {
 	var data []byte
 	var err error
 	if IsSpecURL(path) {
-		data, err = fetchOpenAPISpec(path)
+		data, err = fetchOpenAPISpec(path, allowHTTP)
 		path = redactSpecURL(path)
 	} else {
 		data, err = os.ReadFile(path)
@@ -286,7 +294,7 @@ func LoadOpenAPISpec(path string) (*openapi.Spec, error) {
 // fetchOpenAPISpec downloads a spec. It requires a 200 response and
 // rejects bodies over MaxOpenAPISpecBytes instead of truncating them.
 // Errors name the URL without credentials or query string.
-func fetchOpenAPISpec(rawURL string) ([]byte, error) {
+func fetchOpenAPISpec(rawURL string, allowHTTP bool) ([]byte, error) {
 	shown := redactSpecURL(rawURL)
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
@@ -295,12 +303,15 @@ func fetchOpenAPISpec(rawURL string) ([]byte, error) {
 	if u.User != nil {
 		return nil, fmt.Errorf("spec URL %s: credentials in the URL are not supported", shown)
 	}
+	if err := checkSpecScheme(u, allowHTTP); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("invalid spec URL %s", shown)
 	}
 	req.Header.Set("Accept", "application/json, application/yaml;q=0.9, */*;q=0.5")
-	client := &http.Client{Timeout: openAPIFetchTimeout, CheckRedirect: checkSpecRedirect}
+	client := &http.Client{Timeout: openAPIFetchTimeout, CheckRedirect: specRedirectPolicy(allowHTTP)}
 	resp, err := client.Do(req)
 	if err != nil {
 		// *url.Error repeats the full URL; report only the cause.
@@ -326,14 +337,38 @@ func fetchOpenAPISpec(rawURL string) ([]byte, error) {
 
 // checkSpecRedirect limits redirects while fetching a spec and refuses a
 // downgrade from https to http, which would silently drop TLS protection.
-func checkSpecRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 5 {
-		return errors.New("stopped after 5 redirects")
+func specRedirectPolicy(allowHTTP bool) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("stopped after 5 redirects")
+		}
+		if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+			return fmt.Errorf("refusing redirect from https to %s", redactSpecURL(req.URL.String()))
+		}
+		return checkSpecScheme(req.URL, allowHTTP)
 	}
-	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return fmt.Errorf("refusing redirect from https to %s", redactSpecURL(req.URL.String()))
+}
+
+// checkSpecScheme refuses a plain-http spec URL on a non-loopback host
+// unless allowHTTP is set. The spec supplies the tool names, descriptions
+// and schemas served to MCP clients, so an unauthenticated fetch lets a
+// network attacker inject instructions into them (tool poisoning).
+func checkSpecScheme(u *url.URL, allowHTTP bool) error {
+	if !strings.EqualFold(u.Scheme, "http") || allowHTTP || isLoopbackHost(u.Hostname()) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("refusing to fetch spec %s over plain http: anyone on the network path could rewrite the tools it defines; use https, or set openapi.allow_http_spec: true", redactSpecURL(u.String()))
+}
+
+// isLoopbackHost reports whether host is "localhost" or a loopback IP
+// literal. Other names are not resolved: DNS could answer anything.
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // redactSpecURL hides userinfo and the query string, which often carry
@@ -779,7 +814,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	if c.skipSpecFetch && IsSpecURL(o.Spec) {
 		return nil // caller does not need the spec (mcpx scan)
 	}
-	spec, err := LoadOpenAPISpec(o.Spec)
+	spec, err := LoadOpenAPISpec(o.Spec, o.AllowHTTPSpec)
 	if err != nil {
 		return fmt.Errorf("server %q: %w", srv.Name, err)
 	}
