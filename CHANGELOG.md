@@ -16,6 +16,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   **Migration:** if you fetch a spec over plain http from another host on
   purpose, add `allow_http_spec: true` under `openapi`.
 
+### Changed
+
+- `transport: openapi`: a spec fetched from a URL may use a relative
+  `servers[0].url` (`/v1`) or leave out `servers`. The base URL is resolved
+  against the configured spec URL, as OpenAPI 3.x specifies, instead of
+  being rejected. If `headers` are injected, an explicit `url` is still
+  required, so credentials never go to a host the spec only implies (such
+  as the docs site or CDN that hosts the spec). The same-host and
+  no-downgrade checks still apply, and an explicit default port (`:443`,
+  `:80`) no longer counts as another host.
+
 ### Fixed
 
 - `transport: openapi`: OpenAPI 3.0 boolean `exclusiveMinimum` /

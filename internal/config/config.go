@@ -851,6 +851,15 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	fromSpec := srv.URL == ""
 	if fromSpec {
 		srv.URL = spec.ServerURL
+		if IsSpecURL(o.Spec) {
+			srv.URL = resolveSpecServerURL(o.Spec, spec.ServerURL)
+			// A relative or missing servers entry points at wherever the
+			// spec is hosted, often a docs site or CDN rather than the API.
+			// Credentials are never sent to a host the spec only implies.
+			if len(srv.Headers) > 0 && !isAbsoluteURL(spec.ServerURL) {
+				return fmt.Errorf("server %q: headers are injected but the fetched spec has no absolute servers url (got %q); set url explicitly", srv.Name, spec.ServerURL)
+			}
+		}
 	}
 	u, err := url.Parse(srv.URL)
 	if srv.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -860,6 +869,10 @@ func (c *Config) validateOpenAPIServer(i int) error {
 		if err := checkRemoteBaseURL(o.Spec, u, len(srv.Headers) > 0); err != nil {
 			return fmt.Errorf("server %q: %w; set url explicitly", srv.Name, err)
 		}
+		// Store https://h, not https://h:443: the openapi server's redirect
+		// guard compares hosts as strings.
+		stripDefaultPort(u)
+		srv.URL = u.String()
 	}
 	if srv.TLS != nil {
 		if u.Scheme != "https" {
@@ -876,6 +889,63 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	return nil
 }
 
+// resolveSpecServerURL resolves a fetched spec's servers[0].url against the
+// spec's own URL. OpenAPI 3.x lets a server url be relative "to the location
+// where the OpenAPI document is being served", and a document without
+// servers defaults to "/". The configured spec URL is the reference, not
+// the URL a redirect ended at, so the base stays on the host the operator
+// named. Absolute urls are returned unchanged;
+// checkRemoteBaseURL then decides whether the result may be used.
+func resolveSpecServerURL(specURL, serverURL string) string {
+	if serverURL == "" {
+		serverURL = "/"
+	}
+	su, err := url.Parse(specURL)
+	if err != nil {
+		return serverURL
+	}
+	ref, err := url.Parse(serverURL)
+	if err != nil || ref.IsAbs() {
+		return serverURL
+	}
+	// A base URL carries no query or fragment; dropping them also keeps a
+	// token in the spec URL's query out of the stored url and its errors.
+	out := su.ResolveReference(ref)
+	out.RawQuery, out.Fragment, out.RawFragment, out.ForceQuery = "", "", "", false
+	return out.String()
+}
+
+// isAbsoluteURL reports whether s parses as a URL with a scheme.
+func isAbsoluteURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.IsAbs()
+}
+
+// stripDefaultPort removes u's port when it is the default for its scheme.
+func stripDefaultPort(u *url.URL) {
+	port := u.Port()
+	if (port == "443" && strings.EqualFold(u.Scheme, "https")) || (port == "80" && strings.EqualFold(u.Scheme, "http")) {
+		h := u.Hostname()
+		if strings.Contains(h, ":") {
+			h = "[" + h + "]"
+		}
+		u.Host = h
+	}
+}
+
+// hostPort returns u's host with the scheme's default port removed, so
+// https://h and https://h:443 compare equal.
+func hostPort(u *url.URL) string {
+	port := u.Port()
+	if (port == "443" && strings.EqualFold(u.Scheme, "https")) || (port == "80" && strings.EqualFold(u.Scheme, "http")) {
+		port = ""
+	}
+	if port == "" {
+		return u.Hostname()
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 // checkRemoteBaseURL guards the base URL taken from a fetched spec. Tool
 // calls (with injected credentials) go to that URL, so whoever can alter
 // the spec must not be able to redirect them: the base must stay on the
@@ -886,7 +956,7 @@ func checkRemoteBaseURL(specURL string, base *url.URL, credentials bool) error {
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(su.Host, base.Host) {
+	if !strings.EqualFold(hostPort(su), hostPort(base)) {
 		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", base.Redacted())
 	}
 	if strings.EqualFold(su.Scheme, "https") && base.Scheme != "https" {

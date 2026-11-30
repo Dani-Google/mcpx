@@ -26,6 +26,12 @@ func NewOpenAPIServer(sc config.ServerConfig) (*openapi.Server, error) {
 	}
 	base := sc.URL
 	if base == "" {
+		// A fetched spec's servers entry is only trusted after config
+		// validation (same host, no downgrade); an unvalidated config must
+		// name the base URL.
+		if config.IsSpecURL(o.Spec) {
+			return nil, fmt.Errorf("url is required for a spec URL that was not validated by config loading")
+		}
 		base = spec.ServerURL
 	}
 	opts := openapi.Options{
