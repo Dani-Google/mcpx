@@ -406,6 +406,7 @@ servers:
       include_operations: ["list*", "get*", createNote]   # optional globs on tool name / operationId
       exclude_tags: [admin]                # optional (also include_tags, exclude_operations)
       max_response_bytes: 1048576          # optional (default 1 MiB)
+      allow_http_spec: false               # optional: allow a plain-http spec URL on a non-loopback host
     policy:
       tool_rules:
         createNote:
@@ -440,6 +441,7 @@ The spec can also be fetched from a URL (`spec: https://api.example.com/openapi.
 
 - needs a `200` response within 30 seconds and rejects specs over 16 MiB
 - verifies TLS against the system trust store and refuses redirects from `https` to `http`
+- refuses plain `http` unless the host is `localhost` or a loopback IP literal, on the first request and on every redirect, and never sends a plain-`http` fetch through `HTTP_PROXY`. The spec defines the tool names and descriptions your MCP clients trust, so an unencrypted fetch lets anyone on the network path inject instructions into them. To accept that risk on a network you control, set `allow_http_spec: true` under `openapi`
 - sends no credentials (a URL with `user:pass@` is rejected), so a spec that needs auth to download must be saved to a file for now
 - keeps the query string out of errors and logs (the URL path is shown, so don't put tokens in it)
 

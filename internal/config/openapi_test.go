@@ -137,7 +137,7 @@ paths:
 	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec, err := LoadOpenAPISpec(p)
+	spec, err := LoadOpenAPISpec(p, false)
 	if err != nil {
 		t.Fatalf("LoadOpenAPISpec: %v", err)
 	}
@@ -204,13 +204,13 @@ func TestOpenAPISpecURLLimits(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := LoadOpenAPISpec(srv.URL + "/huge"); err == nil || !strings.Contains(err.Error(), "larger than") {
+	if _, err := LoadOpenAPISpec(srv.URL+"/huge", false); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("oversized spec: err = %v", err)
 	}
 
 	defer func(d time.Duration) { openAPIFetchTimeout = d }(openAPIFetchTimeout)
 	openAPIFetchTimeout = 50 * time.Millisecond
-	if _, err := LoadOpenAPISpec(srv.URL + "/slow"); err == nil || !strings.Contains(err.Error(), "fetching") {
+	if _, err := LoadOpenAPISpec(srv.URL+"/slow", false); err == nil || !strings.Contains(err.Error(), "fetching") {
 		t.Errorf("slow spec: err = %v, want a fetch timeout", err)
 	}
 }
@@ -268,16 +268,16 @@ func TestSpecURLRedirectsAndCredentials(t *testing.T) {
 	https, _ := http.NewRequest(http.MethodGet, "https://api.example.com/openapi.json", nil)
 	plain, _ := http.NewRequest(http.MethodGet, "http://api.example.com/openapi.json", nil)
 	otherHTTPS, _ := http.NewRequest(http.MethodGet, "https://cdn.example.com/openapi.json", nil)
-	if err := checkSpecRedirect(plain, []*http.Request{https}); err == nil {
+	if err := specRedirectPolicy(false)(plain, []*http.Request{https}); err == nil {
 		t.Error("https -> http redirect was allowed")
 	}
-	if err := checkSpecRedirect(otherHTTPS, []*http.Request{https}); err != nil {
+	if err := specRedirectPolicy(false)(otherHTTPS, []*http.Request{https}); err != nil {
 		t.Errorf("https -> https redirect refused: %v", err)
 	}
-	if err := checkSpecRedirect(otherHTTPS, []*http.Request{https, https, https, https, https}); err == nil {
+	if err := specRedirectPolicy(false)(otherHTTPS, []*http.Request{https, https, https, https, https}); err == nil {
 		t.Error("redirect loop not stopped")
 	}
-	if _, err := LoadOpenAPISpec("https://user:pass@api.example.com/openapi.json"); err == nil || !strings.Contains(err.Error(), "credentials in the URL") || strings.Contains(err.Error(), "pass") {
+	if _, err := LoadOpenAPISpec("https://user:pass@api.example.com/openapi.json", false); err == nil || !strings.Contains(err.Error(), "credentials in the URL") || strings.Contains(err.Error(), "pass") {
 		t.Errorf("userinfo: err = %v", err)
 	}
 }
@@ -296,5 +296,102 @@ func TestLoadSkippingSpecURLsDoesNotFetch(t *testing.T) {
 	cfg, err := LoadSkippingSpecURLs(path)
 	if err != nil || len(cfg.Servers) != 1 {
 		t.Fatalf("LoadSkippingSpecURLs: cfg=%v err=%v", cfg, err)
+	}
+}
+
+func TestPlainHTTPSpecURLs(t *testing.T) {
+	// Tool descriptions come from the spec, so a spec fetched over plain
+	// http from another machine lets anyone on the path poison them.
+	cases := []struct {
+		name      string
+		url       string
+		allowHTTP bool
+		refused   bool
+	}{
+		{"remote http", "http://api.example.com/openapi.json", false, true},
+		{"remote http uppercase scheme", "HTTP://api.example.com/openapi.json", false, true},
+		{"remote http allowed", "http://api.example.com/openapi.json", true, false},
+		{"localhost", "http://localhost:8080/openapi.json", false, false},
+		{"localhost any case", "http://LocalHost:8080/openapi.json", false, false},
+		{"localhost fqdn may hit DNS", "http://localhost.:8080/openapi.json", false, true},
+		{"ipv4 loopback", "http://127.0.0.1:1/openapi.json", false, false},
+		{"ipv4 loopback range", "http://127.8.9.10/openapi.json", false, false},
+		{"ipv6 loopback", "http://[::1]:9/openapi.json", false, false},
+		{"localhost lookalike", "http://localhost.evil.example/openapi.json", false, true},
+		{"https remote", "https://api.example.com/openapi.json", false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, err := url.Parse(c.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkSpecScheme(u, c.allowHTTP)
+			if c.refused != (err != nil) {
+				t.Fatalf("checkSpecScheme(%s, %v) = %v, refused want %v", c.url, c.allowHTTP, err, c.refused)
+			}
+			if err != nil && !strings.Contains(err.Error(), "allow_http_spec") {
+				t.Errorf("error does not name the opt-in: %v", err)
+			}
+		})
+	}
+
+	// The rule applies to every redirect hop, not just the configured URL.
+	loop, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1/openapi.json", nil)
+	remote, _ := http.NewRequest(http.MethodGet, "http://api.example.com/openapi.json", nil)
+	if err := specRedirectPolicy(false)(remote, []*http.Request{loop}); err == nil {
+		t.Error("loopback -> remote http redirect was allowed")
+	}
+	if err := specRedirectPolicy(true)(remote, []*http.Request{loop}); err != nil {
+		t.Errorf("redirect refused despite allow_http_spec: %v", err)
+	}
+
+	// End to end: the config load refuses it before fetching anything.
+	_, err := writeOpenAPIConfig(t, "", `{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "http://api.example.com/openapi.json"}}`)
+	if err == nil || !strings.Contains(err.Error(), "allow_http_spec") {
+		t.Fatalf("remote http spec: err = %v", err)
+	}
+	if _, err := LoadOpenAPISpec("http://api.example.com/openapi.json", false); err == nil {
+		t.Fatal("LoadOpenAPISpec fetched a remote plain-http spec")
+	}
+}
+
+func TestSpecFetchProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	env := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	for _, c := range []struct {
+		url       string
+		allowHTTP bool
+		proxied   bool
+	}{
+		// Accepted as loopback, but the environment proxy would forward it.
+		{"http://LOCALHOST:8080/openapi.json", false, false},
+		{"http://localhost.:8080/openapi.json", false, false},
+		{"http://127.0.0.1/openapi.json", false, false},
+		{"http://api.example.com/openapi.json", true, true},
+		{"https://api.example.com/openapi.json", false, true},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, c.url, nil)
+		got, err := specProxy(c.allowHTTP, env)(req)
+		if err != nil || (got != nil) != c.proxied {
+			t.Errorf("%s allowHTTP=%v: proxy = %v, %v; want proxied=%v", c.url, c.allowHTTP, got, err, c.proxied)
+		}
+	}
+}
+
+func TestAllowHTTPSpecValidation(t *testing.T) {
+	_, err := writeOpenAPIConfig(t, testSpec, `{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "specs/pets.json", "allow_http_spec": true}}`)
+	if err == nil || !strings.Contains(err.Error(), "only applies to an http:// spec URL") {
+		t.Errorf("allow_http_spec on a file spec: err = %v", err)
+	}
+	// The scan-only load (no fetch) still reports a refused URL.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcpx.yaml")
+	conf := `{"servers": [{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "http://api.example.com/openapi.json"}}]}`
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSkippingSpecURLs(path); err == nil || !strings.Contains(err.Error(), "allow_http_spec") {
+		t.Errorf("LoadSkippingSpecURLs accepted a remote http spec: %v", err)
 	}
 }

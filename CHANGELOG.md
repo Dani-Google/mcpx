@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- `transport: openapi`: a spec URL over plain `http` is refused unless its
+  host is `localhost` or a loopback IP. The check runs on the configured
+  URL and on every redirect. The spec defines the tool names, descriptions
+  and schemas served to MCP clients, so an unencrypted fetch let anyone on
+  the network path poison them, even when no credentials were injected.
+  **Migration:** if you fetch a spec over plain http from another host on
+  purpose, add `allow_http_spec: true` under `openapi`.
+
 ### Fixed
 
 - `transport: openapi`: OpenAPI 3.0 boolean `exclusiveMinimum` /
