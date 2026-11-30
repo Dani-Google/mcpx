@@ -311,7 +311,9 @@ func fetchOpenAPISpec(rawURL string, allowHTTP bool) ([]byte, error) {
 		return nil, fmt.Errorf("invalid spec URL %s", shown)
 	}
 	req.Header.Set("Accept", "application/json, application/yaml;q=0.9, */*;q=0.5")
-	client := &http.Client{Timeout: openAPIFetchTimeout, CheckRedirect: specRedirectPolicy(allowHTTP)}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = specProxy(allowHTTP, http.ProxyFromEnvironment)
+	client := &http.Client{Timeout: openAPIFetchTimeout, Transport: transport, CheckRedirect: specRedirectPolicy(allowHTTP)}
 	resp, err := client.Do(req)
 	if err != nil {
 		// *url.Error repeats the full URL; report only the cause.
@@ -335,8 +337,9 @@ func fetchOpenAPISpec(rawURL string, allowHTTP bool) ([]byte, error) {
 	return data, nil
 }
 
-// checkSpecRedirect limits redirects while fetching a spec and refuses a
-// downgrade from https to http, which would silently drop TLS protection.
+// specRedirectPolicy limits redirects while fetching a spec, refuses a
+// downgrade from https to http (which would silently drop TLS protection),
+// and applies checkSpecScheme to every hop.
 func specRedirectPolicy(allowHTTP bool) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
@@ -346,6 +349,21 @@ func specRedirectPolicy(allowHTTP bool) func(*http.Request, []*http.Request) err
 			return fmt.Errorf("refusing redirect from https to %s", redactSpecURL(req.URL.String()))
 		}
 		return checkSpecScheme(req.URL, allowHTTP)
+	}
+}
+
+// specProxy keeps plain-http spec fetches off HTTP proxies unless
+// allowHTTP is set. Such a fetch only passed checkSpecScheme because its
+// host is loopback; Go's environment proxy rules bypass the proxy for fewer
+// spellings of loopback ("localhost" exactly, IP literals) than
+// isLoopbackHost accepts, so "LOCALHOST" or "localhost." would otherwise
+// leave the machine in plaintext. https fetches use the environment proxy.
+func specProxy(allowHTTP bool, env func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		if !allowHTTP && strings.EqualFold(req.URL.Scheme, "http") {
+			return nil, nil
+		}
+		return env(req)
 	}
 }
 
@@ -361,13 +379,15 @@ func checkSpecScheme(u *url.URL, allowHTTP bool) error {
 }
 
 // isLoopbackHost reports whether host is "localhost" or a loopback IP
-// literal. Other names are not resolved: DNS could answer anything.
+// literal. Other names are not trusted: DNS could answer anything.
+// "localhost" relies on the hosts file mapping it to loopback (RFC 6761
+// §6.3); the fully qualified "localhost." is refused because it may be
+// sent to DNS.
 func isLoopbackHost(host string) bool {
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
-	if h == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
-	ip := net.ParseIP(h)
+	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
 }
 
@@ -811,6 +831,16 @@ func (c *Config) validateOpenAPIServer(i int) error {
 		return err
 	}
 
+	if o.AllowHTTPSpec && !IsSpecURL(o.Spec) {
+		return fmt.Errorf("server %q: openapi.allow_http_spec only applies to an http:// spec URL", srv.Name)
+	}
+	if IsSpecURL(o.Spec) {
+		if u, err := url.Parse(o.Spec); err == nil {
+			if err := checkSpecScheme(u, o.AllowHTTPSpec); err != nil {
+				return fmt.Errorf("server %q: %w", srv.Name, err)
+			}
+		}
+	}
 	if c.skipSpecFetch && IsSpecURL(o.Spec) {
 		return nil // caller does not need the spec (mcpx scan)
 	}

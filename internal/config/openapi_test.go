@@ -312,7 +312,8 @@ func TestPlainHTTPSpecURLs(t *testing.T) {
 		{"remote http uppercase scheme", "HTTP://api.example.com/openapi.json", false, true},
 		{"remote http allowed", "http://api.example.com/openapi.json", true, false},
 		{"localhost", "http://localhost:8080/openapi.json", false, false},
-		{"localhost trailing dot", "http://LocalHost.:8080/openapi.json", false, false},
+		{"localhost any case", "http://LocalHost:8080/openapi.json", false, false},
+		{"localhost fqdn may hit DNS", "http://localhost.:8080/openapi.json", false, true},
 		{"ipv4 loopback", "http://127.0.0.1:1/openapi.json", false, false},
 		{"ipv4 loopback range", "http://127.8.9.10/openapi.json", false, false},
 		{"ipv6 loopback", "http://[::1]:9/openapi.json", false, false},
@@ -352,5 +353,45 @@ func TestPlainHTTPSpecURLs(t *testing.T) {
 	}
 	if _, err := LoadOpenAPISpec("http://api.example.com/openapi.json", false); err == nil {
 		t.Fatal("LoadOpenAPISpec fetched a remote plain-http spec")
+	}
+}
+
+func TestSpecFetchProxy(t *testing.T) {
+	proxyURL, _ := url.Parse("http://proxy.example:3128")
+	env := func(*http.Request) (*url.URL, error) { return proxyURL, nil }
+	for _, c := range []struct {
+		url       string
+		allowHTTP bool
+		proxied   bool
+	}{
+		// Accepted as loopback, but the environment proxy would forward it.
+		{"http://LOCALHOST:8080/openapi.json", false, false},
+		{"http://localhost.:8080/openapi.json", false, false},
+		{"http://127.0.0.1/openapi.json", false, false},
+		{"http://api.example.com/openapi.json", true, true},
+		{"https://api.example.com/openapi.json", false, true},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, c.url, nil)
+		got, err := specProxy(c.allowHTTP, env)(req)
+		if err != nil || (got != nil) != c.proxied {
+			t.Errorf("%s allowHTTP=%v: proxy = %v, %v; want proxied=%v", c.url, c.allowHTTP, got, err, c.proxied)
+		}
+	}
+}
+
+func TestAllowHTTPSpecValidation(t *testing.T) {
+	_, err := writeOpenAPIConfig(t, testSpec, `{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "specs/pets.json", "allow_http_spec": true}}`)
+	if err == nil || !strings.Contains(err.Error(), "only applies to an http:// spec URL") {
+		t.Errorf("allow_http_spec on a file spec: err = %v", err)
+	}
+	// The scan-only load (no fetch) still reports a refused URL.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mcpx.yaml")
+	conf := `{"servers": [{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "http://api.example.com/openapi.json"}}]}`
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSkippingSpecURLs(path); err == nil || !strings.Contains(err.Error(), "allow_http_spec") {
+		t.Errorf("LoadSkippingSpecURLs accepted a remote http spec: %v", err)
 	}
 }
