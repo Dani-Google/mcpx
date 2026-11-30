@@ -411,6 +411,8 @@ func TestOpenAPIRelativeServerURL(t *testing.T) {
 		{"v1", srv.URL + "/specs/v1", ""},
 		{"", srv.URL + "/", ""},
 		{"//evil.example/v1", "", "another host"},
+		{"#frag", srv.URL + "/specs/openapi.json", ""},
+		{"/v1?x=1", srv.URL + "/v1", ""},
 	}
 	for _, c := range cases {
 		base = c.base
@@ -451,5 +453,45 @@ func TestOpenAPIRelativeServerURL(t *testing.T) {
 	b, _ := url.Parse("https://api.example.com:8443/v1")
 	if err := checkRemoteBaseURL("https://api.example.com/openapi.json", b, false); err == nil {
 		t.Error("a different port was treated as the same host")
+	}
+}
+
+func TestOpenAPIRelativeServerURLCredentialsAndPorts(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	defer srv.Close()
+	spec := `"openapi": {"spec": "` + srv.URL + `/openapi.json"}`
+	noServers := `{"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": {"/pets": {"get": {"operationId": "listPets"}}}}`
+	relative := strings.Replace(testSpec, "https://api.pets.example.com/v1", "/v1", 1)
+
+	// No servers key at all: the spec's origin, when nothing is injected.
+	body = noServers
+	cfg, err := writeOpenAPIConfig(t, "", `{"name": "p", "transport": "openapi", `+spec+`}`)
+	if err != nil || cfg.Servers[0].URL != srv.URL+"/" {
+		t.Fatalf("no servers: url=%v err=%v", cfg, err)
+	}
+	// With credentials, a base the spec only implies is refused.
+	for name, b := range map[string]string{"no servers": noServers, "relative": relative} {
+		body = b
+		_, err := writeOpenAPIConfig(t, "", `{"name": "p", "transport": "openapi", "headers": {"X-API-Key": "k"}, `+spec+`}`)
+		if err == nil || !strings.Contains(err.Error(), "no absolute servers url") {
+			t.Errorf("%s with headers: err = %v", name, err)
+		}
+	}
+	// An explicit default port is stored without it, so runtime host
+	// comparisons (the openapi redirect guard) match.
+	for in, want := range map[string]string{
+		"https://h.example:443/v1": "https://h.example/v1",
+		"http://h.example:80/v1":   "http://h.example/v1",
+		"https://[::1]:443/v1":     "https://[::1]/v1",
+		"https://h.example:80/v1":  "https://h.example:80/v1",
+	} {
+		pu, _ := url.Parse(in)
+		stripDefaultPort(pu)
+		if pu.String() != want {
+			t.Errorf("stripDefaultPort(%s) = %s, want %s", in, pu, want)
+		}
 	}
 }
