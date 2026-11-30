@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/scan"
@@ -34,7 +35,7 @@ tool. stdio servers are started the way your client starts them.
 
 Exit status: 0 clean, 1 a finding at or above --fail-on, 2 an error,
 including no configs found or a server that could not be scanned (so a
-broken setup never passes a CI gate as clean), 130 interrupted.
+broken setup never passes a CI gate as clean), 130 interrupted (SIGINT or SIGTERM).
 
 Flags:
 `
@@ -97,7 +98,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitError
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	opts := scan.Options{

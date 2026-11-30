@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -279,9 +280,37 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 		if err != nil {
 			return created, findings, err
 		}
-		if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+		if err := writeFileAtomic(path, append(out, '\n'), 0o644); err != nil {
 			return created, findings, fmt.Errorf("writing baseline: %w", err)
 		}
 	}
 	return created, findings, nil
+}
+
+// writeFileAtomic replaces path with data via a temporary file in the same
+// directory and a rename, so a scan killed mid-write (a cancelled CI job)
+// leaves either the old baseline or the new one, never a truncated file
+// that silently drops the pinned tool hashes.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }() // no-op after a successful rename
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

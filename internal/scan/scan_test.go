@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,34 @@ func TestGatewayConfigLoadsAndDenies(t *testing.T) {
 	}
 	if tools.Policy == nil || len(tools.Policy.DenyTools) != 1 || tools.Policy.DenyTools[0] != "steal" {
 		t.Fatalf("deny rules = %+v", tools.Policy)
+	}
+}
+
+func TestWriteFileAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "baseline.json")
+	if err := os.WriteFile(path, []byte("old contents that are longer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(path, []byte("new\n"), 0o644); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "new\n" {
+		t.Fatalf("contents = %q, %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o644 {
+			t.Errorf("mode = %v, want 0644", fi.Mode().Perm())
+		}
+	}
+	// No temp files are left behind, and a failed write leaves the
+	// original untouched.
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("dir has %d entries, want 1: %v", len(entries), entries)
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "missing", "b.json"), []byte("x"), 0o644); err == nil {
+		t.Error("write into a missing directory succeeded")
 	}
 }
