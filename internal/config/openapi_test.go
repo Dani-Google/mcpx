@@ -395,3 +395,61 @@ func TestAllowHTTPSpecValidation(t *testing.T) {
 		t.Errorf("LoadSkippingSpecURLs accepted a remote http spec: %v", err)
 	}
 }
+
+func TestOpenAPIRelativeServerURL(t *testing.T) {
+	// OpenAPI 3.x: a server url "MAY be relative, to indicate that the host
+	// location is relative to the location where the OpenAPI document is
+	// being served"; with no servers the default url is "/".
+	var base string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, strings.Replace(testSpec, "https://api.pets.example.com/v1", base, 1))
+	}))
+	defer srv.Close()
+	server := `{"name": "p", "transport": "openapi", "openapi": {"spec": "` + srv.URL + `/specs/openapi.json?v=1"}}`
+	cases := []struct{ base, wantURL, wantErr string }{
+		{"/v1", srv.URL + "/v1", ""},
+		{"v1", srv.URL + "/specs/v1", ""},
+		{"", srv.URL + "/", ""},
+		{"//evil.example/v1", "", "another host"},
+	}
+	for _, c := range cases {
+		base = c.base
+		cfg, err := writeOpenAPIConfig(t, "", server)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("base %q: err = %v, want %q", c.base, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("base %q: %v", c.base, err)
+			continue
+		}
+		if got := cfg.Servers[0].URL; got != c.wantURL {
+			t.Errorf("base %q: url = %q, want %q", c.base, got, c.wantURL)
+		}
+	}
+
+	// A relative servers entry in a local file has no location to resolve
+	// against: url must still be set.
+	_, err := writeOpenAPIConfig(t, strings.Replace(testSpec, "https://api.pets.example.com/v1", "/v1", 1), `{"name": "p", "transport": "openapi", "openapi": {"spec": "specs/pets.json"}}`)
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Errorf("relative server in a file spec: err = %v", err)
+	}
+
+	// Default ports name the same host.
+	for _, c := range []struct{ spec, base string }{
+		{"https://api.example.com/openapi.json", "https://api.example.com:443/v1"},
+		{"https://API.example.com:443/openapi.json", "https://api.example.com/v1"},
+		{"http://localhost:80/openapi.json", "http://localhost/v1"},
+	} {
+		b, _ := url.Parse(c.base)
+		if err := checkRemoteBaseURL(c.spec, b, false); err != nil {
+			t.Errorf("%s with base %s: %v", c.spec, c.base, err)
+		}
+	}
+	b, _ := url.Parse("https://api.example.com:8443/v1")
+	if err := checkRemoteBaseURL("https://api.example.com/openapi.json", b, false); err == nil {
+		t.Error("a different port was treated as the same host")
+	}
+}

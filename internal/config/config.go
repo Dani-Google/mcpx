@@ -851,6 +851,9 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	fromSpec := srv.URL == ""
 	if fromSpec {
 		srv.URL = spec.ServerURL
+		if IsSpecURL(o.Spec) {
+			srv.URL = resolveSpecServerURL(o.Spec, spec.ServerURL)
+		}
 	}
 	u, err := url.Parse(srv.URL)
 	if srv.URL == "" || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -876,6 +879,39 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	return nil
 }
 
+// resolveSpecServerURL resolves a fetched spec's servers[0].url against the
+// spec's own URL. OpenAPI 3.x lets a server url be relative "to the location
+// where the OpenAPI document is being served", and a document without
+// servers defaults to "/". Absolute urls are returned unchanged;
+// checkRemoteBaseURL then decides whether the result may be used.
+func resolveSpecServerURL(specURL, serverURL string) string {
+	if serverURL == "" {
+		serverURL = "/"
+	}
+	su, err := url.Parse(specURL)
+	if err != nil {
+		return serverURL
+	}
+	ref, err := url.Parse(serverURL)
+	if err != nil || ref.IsAbs() {
+		return serverURL
+	}
+	return su.ResolveReference(ref).String()
+}
+
+// hostPort returns u's host with the scheme's default port removed, so
+// https://h and https://h:443 compare equal.
+func hostPort(u *url.URL) string {
+	port := u.Port()
+	if (port == "443" && strings.EqualFold(u.Scheme, "https")) || (port == "80" && strings.EqualFold(u.Scheme, "http")) {
+		port = ""
+	}
+	if port == "" {
+		return u.Hostname()
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
 // checkRemoteBaseURL guards the base URL taken from a fetched spec. Tool
 // calls (with injected credentials) go to that URL, so whoever can alter
 // the spec must not be able to redirect them: the base must stay on the
@@ -886,7 +922,7 @@ func checkRemoteBaseURL(specURL string, base *url.URL, credentials bool) error {
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(su.Host, base.Host) {
+	if !strings.EqualFold(hostPort(su), hostPort(base)) {
 		return fmt.Errorf("the fetched spec's base URL %q is on another host than the spec", base.Redacted())
 	}
 	if strings.EqualFold(su.Scheme, "https") && base.Scheme != "https" {

@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `transport: openapi`: a spec fetched from a URL may use a relative
+  `servers[0].url` (`/v1`) or leave out `servers`. The base URL is resolved
+  against the spec's location, as OpenAPI 3.x specifies, instead of being
+  rejected. The same-host and no-downgrade checks still apply, and an
+  explicit default port (`:443`, `:80`) no longer counts as another host.
 - `transport: openapi`: OpenAPI 3.0 boolean `exclusiveMinimum` /
   `exclusiveMaximum` are rewritten to the numeric JSON Schema 2020-12 form
   in generated tool schemas (`minimum: 5, exclusiveMinimum: true` becomes
