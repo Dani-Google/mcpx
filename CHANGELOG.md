@@ -29,12 +29,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- `mcpx scan` handles SIGTERM like Ctrl-C: it stops the stdio servers it
-  started and exits 130 ("interrupted"). Before, a cancelled CI job killed
-  the scan at once and left those server processes running.
+- `mcpx scan` handles SIGTERM like Ctrl-C: it starts no further servers,
+  stops the stdio server processes it started directly, and exits 130
+  ("interrupted", for SIGTERM too). A second signal exits immediately.
+  Before, a cancelled CI job killed the scan at once and left those
+  server processes running.
 - `mcpx scan --baseline` writes the baseline atomically (temporary file
   and rename), so a scan killed mid-write can no longer leave a truncated
-  baseline.
+  baseline. Symlinks are followed and the file's mode is kept, as before.
+  If the directory or file can't be replaced (a read-only directory, a
+  single-file bind mount), it writes in place.
 - `transport: openapi`: OpenAPI 3.0 boolean `exclusiveMinimum` /
   `exclusiveMaximum` are rewritten to the numeric JSON Schema 2020-12 form
   in generated tool schemas (`minimum: 5, exclusiveMinimum: true` becomes

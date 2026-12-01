@@ -100,6 +100,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// After the first signal, restore default handling so a second one
+	// kills the process if shutting down the servers hangs.
+	go func() { <-ctx.Done(); stop() }()
 
 	opts := scan.Options{
 		Paths:          paths,

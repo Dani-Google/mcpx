@@ -92,6 +92,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			r := ServerResult{Server: s, Tools: []string{}}
 			if s.Skip != "" {
 				r.Error = "skipped: " + s.Skip
+			} else if err := ctx.Err(); err != nil {
+				// Cancelled while queued: don't start another server.
+				r.Error = err.Error()
 			} else {
 				inv, err := Fetch(ctx, s, opts.Timeout, opts.Version)
 				if inv != nil {
@@ -290,9 +293,22 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 // writeFileAtomic replaces path with data via a temporary file in the same
 // directory and a rename, so a scan killed mid-write (a cancelled CI job)
 // leaves either the old baseline or the new one, never a truncated file
-// that silently drops the pinned tool hashes.
+// that silently drops the pinned tool hashes. Like os.WriteFile it follows
+// a symlinked path to its target and keeps an existing file's mode (perm
+// applies only to a new file). If the directory is not writable, it falls
+// back to writing the file in place, as it does when the file itself can't
+// be replaced.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if errors.Is(err, fs.ErrPermission) {
+		return os.WriteFile(path, data, perm)
+	}
 	if err != nil {
 		return err
 	}
@@ -312,5 +328,15 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.Chmod(tmp, perm); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		// The file itself can't be replaced, e.g. a single-file bind
+		// mount (EBUSY): write it in place as os.WriteFile does.
+		return os.WriteFile(path, data, perm)
+	}
+	// Persist the rename itself (best effort; unsupported on Windows).
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
