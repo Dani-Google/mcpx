@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,93 @@ func TestGatewayConfigLoadsAndDenies(t *testing.T) {
 	}
 	if tools.Policy == nil || len(tools.Policy.DenyTools) != 1 || tools.Policy.DenyTools[0] != "steal" {
 		t.Fatalf("deny rules = %+v", tools.Policy)
+	}
+}
+
+func TestWriteFileAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "baseline.json")
+	if err := os.WriteFile(path, []byte("old contents that are longer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(path, []byte("new\n"), 0o644); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "new\n" {
+		t.Fatalf("contents = %q, %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode = %v, want the existing 0600 kept", fi.Mode().Perm())
+		}
+		fresh := filepath.Join(dir, "fresh.json")
+		if err := writeFileAtomic(fresh, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if fi, _ := os.Stat(fresh); fi.Mode().Perm() != 0o644 {
+			t.Errorf("new file mode = %v, want 0644", fi.Mode().Perm())
+		}
+		_ = os.Remove(fresh)
+	}
+	// No temp files are left behind; a write into a missing directory
+	// fails.
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Errorf("dir has %d entries, want 1: %v", len(entries), entries)
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "missing", "b.json"), []byte("x"), 0o644); err == nil {
+		t.Error("write into a missing directory succeeded")
+	}
+}
+
+func TestWriteFileAtomicKeepsOSWriteFileSemantics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks and POSIX modes")
+	}
+	dir := t.TempDir()
+	// A symlinked baseline updates the target, not the link.
+	real := filepath.Join(dir, "real.json")
+	link := filepath.Join(dir, "baseline.json")
+	if err := os.WriteFile(real, []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(link, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(real); string(got) != "new" {
+		t.Errorf("target = %q, want new", got)
+	}
+	if fi, _ := os.Lstat(link); fi.Mode()&os.ModeSymlink == 0 {
+		t.Error("symlink was replaced by a regular file")
+	}
+	// The existing mode is kept.
+	if fi, _ := os.Stat(real); fi.Mode().Perm() != 0o640 {
+		t.Errorf("mode = %v, want 0640 kept", fi.Mode().Perm())
+	}
+	// A writable file in a read-only directory is still written.
+	ro := filepath.Join(dir, "ro")
+	if err := os.Mkdir(ro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(ro, "b.json")
+	if err := os.WriteFile(f, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(ro, 0o755) }()
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	if err := writeFileAtomic(f, []byte("new"), 0o644); err != nil {
+		t.Fatalf("read-only dir: %v", err)
+	}
+	if got, _ := os.ReadFile(f); string(got) != "new" {
+		t.Errorf("read-only dir: contents = %q", got)
 	}
 }
