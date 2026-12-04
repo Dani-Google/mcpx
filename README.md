@@ -407,6 +407,7 @@ servers:
       exclude_tags: [admin]                # optional (also include_tags, exclude_operations)
       max_response_bytes: 1048576          # optional (default 1 MiB)
       allow_http_spec: false               # optional: allow a plain-http spec URL on a non-loopback host
+      allow_internal_redirects: false      # optional: let a spec URL redirect to an internal address on another host
     policy:
       tool_rules:
         createNote:
@@ -442,6 +443,7 @@ The spec can also be fetched from a URL (`spec: https://api.example.com/openapi.
 - needs a `200` response within 30 seconds and rejects specs over 16 MiB
 - verifies TLS against the system trust store and refuses redirects from `https` to `http`
 - refuses plain `http` unless the host is `localhost` or a loopback IP literal, on the first request and on every redirect, and never sends a plain-`http` fetch through `HTTP_PROXY`. The spec defines the tool names and descriptions your MCP clients trust, so an unencrypted fetch lets anyone on the network path inject instructions into them. To accept that risk on a network you control, set `allow_http_spec: true` under `openapi`
+- refuses a redirect to another host that is an internal address. The blocked ranges are loopback (and `localhost` names), private networks (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), link-local (`169.254/16`, which holds the cloud metadata address `169.254.169.254`, and `fe80::/10`), `0/8`, shared address space `100.64/10`, benchmarking `198.18/15`, documentation, multicast and reserved ranges, Teredo `2001::/32`, and IPv4 written inside IPv6 (IPv4-mapped `::ffff:127.0.0.1`, IPv4-compatible, IPv4-translated, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`). A name that resolves to any internal address is refused, and every address is checked again just before connecting, so a second DNS answer can't swap one in. The redirect target is chosen by whoever controls the spec host, so without this check that host could make the gateway send requests into your network (SSRF). Redirects to the host in `spec` itself, on any port, are always followed, and configured proxies are always reachable. When a redirect goes through an HTTP proxy, the proxy resolves the name, so mcpx only checks IP literals and `localhost` names for it. Tools that answer DNS with fake addresses in `198.18/15` (fake-IP mode in some proxy clients) will see redirects refused. If an internal spec host redirects to another internal host on purpose, set `allow_internal_redirects: true` under `openapi`
 - sends no credentials (a URL with `user:pass@` is rejected), so a spec that needs auth to download must be saved to a file for now
 - keeps the query string out of errors and logs (the URL path is shown, so don't put tokens in it)
 

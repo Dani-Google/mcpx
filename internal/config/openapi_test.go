@@ -2,9 +2,13 @@ package config
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -137,9 +141,9 @@ paths:
 	if err := os.WriteFile(p, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spec, err := LoadOpenAPISpec(p, false)
+	spec, err := loadOpenAPISpec(p, specFetchOptions{})
 	if err != nil {
-		t.Fatalf("LoadOpenAPISpec: %v", err)
+		t.Fatalf("loadOpenAPISpec: %v", err)
 	}
 	if spec.Title != "Pets" || spec.ServerURL != "https://api.pets.example.com" {
 		t.Errorf("spec = %+v", spec)
@@ -204,13 +208,13 @@ func TestOpenAPISpecURLLimits(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := LoadOpenAPISpec(srv.URL+"/huge", false); err == nil || !strings.Contains(err.Error(), "larger than") {
+	if _, err := loadOpenAPISpec(srv.URL+"/huge", specFetchOptions{}); err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Errorf("oversized spec: err = %v", err)
 	}
 
 	defer func(d time.Duration) { openAPIFetchTimeout = d }(openAPIFetchTimeout)
 	openAPIFetchTimeout = 50 * time.Millisecond
-	if _, err := LoadOpenAPISpec(srv.URL+"/slow", false); err == nil || !strings.Contains(err.Error(), "fetching") {
+	if _, err := loadOpenAPISpec(srv.URL+"/slow", specFetchOptions{}); err == nil || !strings.Contains(err.Error(), "fetching") {
 		t.Errorf("slow spec: err = %v, want a fetch timeout", err)
 	}
 }
@@ -277,7 +281,7 @@ func TestSpecURLRedirectsAndCredentials(t *testing.T) {
 	if err := specRedirectPolicy(false)(otherHTTPS, []*http.Request{https, https, https, https, https}); err == nil {
 		t.Error("redirect loop not stopped")
 	}
-	if _, err := LoadOpenAPISpec("https://user:pass@api.example.com/openapi.json", false); err == nil || !strings.Contains(err.Error(), "credentials in the URL") || strings.Contains(err.Error(), "pass") {
+	if _, err := loadOpenAPISpec("https://user:pass@api.example.com/openapi.json", specFetchOptions{}); err == nil || !strings.Contains(err.Error(), "credentials in the URL") || strings.Contains(err.Error(), "pass") {
 		t.Errorf("userinfo: err = %v", err)
 	}
 }
@@ -351,8 +355,8 @@ func TestPlainHTTPSpecURLs(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "allow_http_spec") {
 		t.Fatalf("remote http spec: err = %v", err)
 	}
-	if _, err := LoadOpenAPISpec("http://api.example.com/openapi.json", false); err == nil {
-		t.Fatal("LoadOpenAPISpec fetched a remote plain-http spec")
+	if _, err := loadOpenAPISpec("http://api.example.com/openapi.json", specFetchOptions{}); err == nil {
+		t.Fatal("loadOpenAPISpec fetched a remote plain-http spec")
 	}
 }
 
@@ -494,4 +498,149 @@ func TestOpenAPIRelativeServerURLCredentialsAndPorts(t *testing.T) {
 			t.Errorf("stripDefaultPort(%s) = %s, want %s", in, pu, want)
 		}
 	}
+}
+
+func TestSpecRedirectToInternalAddress(t *testing.T) {
+	// target is where a hostile spec host sends the gateway: a service
+	// that is only reachable from inside (here, loopback).
+	var hits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, testSpec)
+	}))
+	defer target.Close()
+	_, targetPort, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+
+	var redirectTo string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTo, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	old := specLookupNetIP
+	defer func() { specLookupNetIP = old }()
+	specLookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host == "internal.test" {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+
+	server := func(extra string) string {
+		return `{"name": "p", "transport": "openapi", "url": "https://api.pets.example.com/v1", "openapi": {"spec": "` + origin.URL + `/openapi.json"` + extra + `}}`
+	}
+	for _, to := range []string{
+		"http://localhost:" + targetPort + "/openapi.json",
+		"http://internal.test:" + targetPort + "/openapi.json",
+		"http://[::ffff:127.0.0.1]:" + targetPort + "/openapi.json",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		redirectTo = to
+		_, err := writeOpenAPIConfig(t, "", server(""))
+		if err == nil || !strings.Contains(err.Error(), "internal address") || !strings.Contains(err.Error(), "allow_internal_redirects") {
+			t.Errorf("redirect to %s: err = %v, want an internal-address refusal naming allow_internal_redirects", to, err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the internal target was contacted %d times", hits)
+	}
+
+	// The host the operator named may redirect to itself on another port.
+	redirectTo = "http://127.0.0.1:" + targetPort + "/openapi.json"
+	if _, err := writeOpenAPIConfig(t, "", server("")); err != nil {
+		t.Fatalf("same-host redirect: %v", err)
+	}
+
+	// Opting in follows the redirect.
+	redirectTo = "http://localhost:" + targetPort + "/openapi.json"
+	if _, err := writeOpenAPIConfig(t, "", server(`, "allow_internal_redirects": true`)); err != nil {
+		t.Fatalf("allow_internal_redirects: %v", err)
+	}
+}
+
+func TestAllowInternalRedirectsValidation(t *testing.T) {
+	_, err := writeOpenAPIConfig(t, testSpec, `{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "specs/pets.json", "allow_internal_redirects": true}}`)
+	if err == nil || !strings.Contains(err.Error(), "allow_internal_redirects only applies to a spec URL") {
+		t.Errorf("allow_internal_redirects on a file spec: err = %v", err)
+	}
+}
+
+func TestSpecFetchTrustsProxyAddress(t *testing.T) {
+	// A proxy the operator configured (often on a private address) is
+	// dialed even though redirect targets are checked.
+	d := newSpecDialer("api.example.com")
+	proxy := d.wrapProxy(func(*http.Request) (*url.URL, error) {
+		return url.Parse("http://127.0.0.1:3128")
+	})
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/openapi.json", nil)
+	if _, err := proxy(req); err != nil {
+		t.Fatal(err)
+	}
+	var dialed []string
+	d.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, errors.New("stop")
+	}
+	_, _ = d.DialContext(context.Background(), "tcp", "127.0.0.1:3128")
+	if len(dialed) != 1 || dialed[0] != "127.0.0.1:3128" {
+		t.Errorf("proxy dial = %v, want 127.0.0.1:3128 dialed as given", dialed)
+	}
+	// Another port on the proxy host is not the proxy.
+	if _, err := d.DialContext(context.Background(), "tcp", "127.0.0.1:8080"); err == nil || !strings.Contains(err.Error(), "internal address") {
+		t.Errorf("dial to proxy host on another port: err = %v, want refusal", err)
+	}
+}
+
+func TestSpecFetchProxyKeyMatchesTransport(t *testing.T) {
+	// net/http dials a proxy at its IDNA ASCII name with the scheme's
+	// default port.
+	d := newSpecDialer("api.example.com")
+	proxy := d.wrapProxy(func(*http.Request) (*url.URL, error) {
+		return url.Parse("http://bücher.example")
+	})
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/openapi.json", nil)
+	_, _ = proxy(req)
+	if !d.proxies["xn--bcher-kva.example:80"] {
+		t.Errorf("proxies = %v, want xn--bcher-kva.example:80", d.proxies)
+	}
+}
+
+func TestSpecRedirectThroughProxySkipsLocalDNS(t *testing.T) {
+	// With a proxy, the gateway may have no DNS for public names; the
+	// redirect check must not depend on resolving them.
+	old := specLookupNetIP
+	defer func() { specLookupNetIP = old }()
+	specLookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+	d := newSpecDialer("github.com")
+	d.wrapProxy(func(*http.Request) (*url.URL, error) { return url.Parse("http://proxy.corp:3128") })
+	policy := d.wrapRedirectPolicy(func(*http.Request, []*http.Request) error { return nil })
+	via := []*http.Request{mustRequest(t, "https://github.com/org/repo/raw/main/openapi.json")}
+	if err := policy(mustRequest(t, "https://raw.githubusercontent.com/org/repo/main/openapi.json"), via); err != nil {
+		t.Errorf("proxied redirect to a public name: %v", err)
+	}
+	if err := policy(mustRequest(t, "http://169.254.169.254/"), via); err == nil || !strings.Contains(err.Error(), "internal address") {
+		t.Errorf("proxied redirect to an internal literal: err = %v, want refusal", err)
+	}
+	if err := policy(mustRequest(t, "http://localhost:8080/"), via); err == nil {
+		t.Error("proxied redirect to localhost was allowed")
+	}
+
+	// Without a proxy, an unresolvable redirect host is an error.
+	d2 := newSpecDialer("github.com")
+	d2.wrapProxy(func(*http.Request) (*url.URL, error) { return nil, nil })
+	policy2 := d2.wrapRedirectPolicy(func(*http.Request, []*http.Request) error { return nil })
+	if err := policy2(mustRequest(t, "https://raw.githubusercontent.com/x"), via); err == nil {
+		t.Error("direct redirect to an unresolvable host was allowed")
+	}
+}
+
+func mustRequest(t *testing.T, raw string) *http.Request {
+	t.Helper()
+	r, err := http.NewRequest(http.MethodGet, raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

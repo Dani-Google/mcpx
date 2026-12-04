@@ -20,7 +20,7 @@ func NewOpenAPIServer(sc config.ServerConfig) (*openapi.Server, error) {
 	spec := o.Parsed
 	if spec == nil {
 		var err error
-		if spec, err = config.LoadOpenAPISpec(o.Spec, o.AllowHTTPSpec); err != nil {
+		if spec, err = o.Load(); err != nil {
 			return nil, err
 		}
 	}

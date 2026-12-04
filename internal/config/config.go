@@ -6,21 +6,26 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/rohitgollarahalli/mcpx/internal/egress"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
+	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
 )
 
@@ -224,6 +229,14 @@ type OpenAPIConfig struct {
 	// is not loopback. Off by default: tool names and descriptions come from
 	// the spec, so anyone on the network path could poison them.
 	AllowHTTPSpec bool `yaml:"allow_http_spec"`
+	// AllowInternalRedirects lets a spec URL redirect to another host that
+	// is an internal address (loopback, private, link-local such as the
+	// cloud metadata address 169.254.169.254, and their IPv6 forms). Off by
+	// default: the redirect target is chosen by whoever controls the spec
+	// host, not by the operator, so following it would let that host make
+	// the gateway send requests into its own network (SSRF). Redirects to
+	// the host named in spec are always allowed.
+	AllowInternalRedirects bool `yaml:"allow_internal_redirects"`
 
 	// Parsed is the loaded spec, filled in by Validate so the gateway does
 	// not read the file a second time.
@@ -256,17 +269,28 @@ func IsSpecURL(s string) bool {
 	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
 }
 
-// LoadOpenAPISpec reads and parses an OpenAPI document from a file path or
+// Load reads the spec this section names, applying its fetch options.
+func (o *OpenAPIConfig) Load() (*openapi.Spec, error) {
+	return loadOpenAPISpec(o.Spec, specFetchOptions{allowHTTP: o.AllowHTTPSpec, allowInternalRedirects: o.AllowInternalRedirects})
+}
+
+// specFetchOptions are the openapi settings that govern fetching a spec URL.
+type specFetchOptions struct {
+	allowHTTP              bool
+	allowInternalRedirects bool
+}
+
+// loadOpenAPISpec reads and parses an OpenAPI document from a file path or
 // an http(s) URL. YAML documents are converted to JSON first; JSON is valid
 // YAML, so either format works.
 //
 // A URL that is plain http and not loopback is refused unless allowHTTP is
 // set; the same rule applies to every redirect.
-func LoadOpenAPISpec(path string, allowHTTP bool) (*openapi.Spec, error) {
+func loadOpenAPISpec(path string, opts specFetchOptions) (*openapi.Spec, error) {
 	var data []byte
 	var err error
 	if IsSpecURL(path) {
-		data, err = fetchOpenAPISpec(path, allowHTTP)
+		data, err = fetchOpenAPISpec(path, opts)
 		path = redactSpecURL(path)
 	} else {
 		data, err = os.ReadFile(path)
@@ -294,7 +318,8 @@ func LoadOpenAPISpec(path string, allowHTTP bool) (*openapi.Spec, error) {
 // fetchOpenAPISpec downloads a spec. It requires a 200 response and
 // rejects bodies over MaxOpenAPISpecBytes instead of truncating them.
 // Errors name the URL without credentials or query string.
-func fetchOpenAPISpec(rawURL string, allowHTTP bool) ([]byte, error) {
+func fetchOpenAPISpec(rawURL string, opts specFetchOptions) ([]byte, error) {
+	allowHTTP := opts.allowHTTP
 	shown := redactSpecURL(rawURL)
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
@@ -313,7 +338,14 @@ func fetchOpenAPISpec(rawURL string, allowHTTP bool) ([]byte, error) {
 	req.Header.Set("Accept", "application/json, application/yaml;q=0.9, */*;q=0.5")
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = specProxy(allowHTTP, http.ProxyFromEnvironment)
-	client := &http.Client{Timeout: openAPIFetchTimeout, Transport: transport, CheckRedirect: specRedirectPolicy(allowHTTP)}
+	checkRedirect := specRedirectPolicy(allowHTTP)
+	if !opts.allowInternalRedirects {
+		d := newSpecDialer(u.Hostname())
+		transport.Proxy = d.wrapProxy(transport.Proxy)
+		transport.DialContext = d.DialContext
+		checkRedirect = d.wrapRedirectPolicy(checkRedirect)
+	}
+	client := &http.Client{Timeout: openAPIFetchTimeout, Transport: transport, CheckRedirect: checkRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		// *url.Error repeats the full URL; report only the cause.
@@ -350,6 +382,113 @@ func specRedirectPolicy(allowHTTP bool) func(*http.Request, []*http.Request) err
 		}
 		return checkSpecScheme(req.URL, allowHTTP)
 	}
+}
+
+// specLookupNetIP resolves redirect hosts while fetching a spec; tests
+// replace it.
+var specLookupNetIP = net.DefaultResolver.LookupNetIP
+
+// specDialer keeps a spec fetch from being redirected into an internal
+// network. The spec URL's own host is trusted (the operator named it), and
+// so is each proxy the environment selects (the operator configured it);
+// every other host must resolve only to public addresses, both when the
+// redirect is checked and when the connection is made, so a second DNS
+// answer cannot swap in an internal address. Through a proxy, the proxy
+// resolves the target itself and only the redirect check applies.
+type specDialer struct {
+	guard *egress.Guard
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error) // proxy dials; nil: net.Dialer
+
+	mu       sync.Mutex
+	proxies  map[string]bool                       // host:port of proxies in use, as the transport dials them
+	proxyFor func(*http.Request) (*url.URL, error) // set by wrapProxy
+}
+
+func newSpecDialer(specHost string) *specDialer {
+	d := &specDialer{proxies: make(map[string]bool)}
+	d.guard = &egress.Guard{
+		LookupNetIP: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
+			return specLookupNetIP(ctx, network, host)
+		},
+	}
+	d.guard.Trust(specHost)
+	return d
+}
+
+func (d *specDialer) dialer() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if d.dial != nil {
+		return d.dial
+	}
+	nd := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	return nd.DialContext
+}
+
+// wrapProxy records the address of every proxy the transport is told to
+// use, so DialContext can connect to it. The address is spelled the way
+// net/http dials a proxy (canonicalAddr: IDNA to ASCII, default port by
+// scheme).
+func (d *specDialer) wrapProxy(p func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	d.proxyFor = p
+	return func(req *http.Request) (*url.URL, error) {
+		pu, err := p(req)
+		if err == nil && pu != nil {
+			host := pu.Hostname()
+			if a, err := idna.Lookup.ToASCII(host); err == nil {
+				host = a
+			}
+			port := pu.Port()
+			if port == "" {
+				port = map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[strings.ToLower(pu.Scheme)]
+			}
+			d.mu.Lock()
+			d.proxies[net.JoinHostPort(host, port)] = true
+			d.mu.Unlock()
+		}
+		return pu, err
+	}
+}
+
+// DialContext dials a proxy as given and every other address through the
+// guard.
+func (d *specDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	d.mu.Lock()
+	proxy := d.proxies[addr]
+	d.mu.Unlock()
+	if proxy {
+		return d.dialer()(ctx, network, addr)
+	}
+	conn, err := d.guard.DialContext(ctx, network, addr)
+	if errors.Is(err, egress.ErrInternal) {
+		return nil, internalRedirectError(err)
+	}
+	return conn, err
+}
+
+// wrapRedirectPolicy refuses a redirect to an internal host before any
+// other redirect rule, so the error names the more serious problem. When
+// the redirect will go through a proxy, the proxy resolves the name (the
+// gateway may have no DNS for it), so only IP literals and "localhost"
+// names are checked.
+func (d *specDialer) wrapRedirectPolicy(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		var err error
+		if pu, perr := d.proxyFor(req); perr == nil && pu != nil {
+			_, err = d.guard.CheckLiteral(req.URL.Hostname())
+		} else {
+			err = d.guard.CheckHost(req.Context(), req.URL.Hostname())
+		}
+		if err != nil {
+			if errors.Is(err, egress.ErrInternal) {
+				return fmt.Errorf("refusing redirect to %s: %w", redactSpecURL(req.URL.String()), internalRedirectError(err))
+			}
+			return fmt.Errorf("refusing redirect to %s: %v", redactSpecURL(req.URL.String()), err)
+		}
+		return next(req, via)
+	}
+}
+
+func internalRedirectError(err error) error {
+	return fmt.Errorf("%w (set openapi.allow_internal_redirects: true if the spec host is trusted to send the gateway there)", err)
 }
 
 // specProxy keeps plain-http spec fetches off HTTP proxies unless
@@ -831,6 +970,9 @@ func (c *Config) validateOpenAPIServer(i int) error {
 		return err
 	}
 
+	if o.AllowInternalRedirects && !IsSpecURL(o.Spec) {
+		return fmt.Errorf("server %q: openapi.allow_internal_redirects only applies to a spec URL", srv.Name)
+	}
 	if o.AllowHTTPSpec && !IsSpecURL(o.Spec) {
 		return fmt.Errorf("server %q: openapi.allow_http_spec only applies to an http:// spec URL", srv.Name)
 	}
@@ -844,7 +986,7 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	if c.skipSpecFetch && IsSpecURL(o.Spec) {
 		return nil // caller does not need the spec (mcpx scan)
 	}
-	spec, err := LoadOpenAPISpec(o.Spec, o.AllowHTTPSpec)
+	spec, err := o.Load()
 	if err != nil {
 		return fmt.Errorf("server %q: %w", srv.Name, err)
 	}

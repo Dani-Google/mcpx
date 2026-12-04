@@ -8,6 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- `transport: openapi`: fetching a spec URL no longer follows a redirect
+  to another host that is an internal address (loopback, private,
+  link-local such as `169.254.169.254`, shared and reserved ranges, and
+  their IPv4-mapped, IPv4-compatible, NAT64 and 6to4 IPv6 forms). The
+  check runs when the redirect is followed and again on every address
+  just before connecting. Through an HTTP proxy, only IP literals and
+  `localhost` names are checked, since the proxy resolves the name. Before, a spec host could redirect the
+  gateway into its own network (SSRF). Redirects to the configured spec
+  host and connections to configured proxies are unaffected.
+  **Migration:** if an internal spec host redirects to another internal
+  host on purpose, add `allow_internal_redirects: true` under `openapi`.
+
 - `transport: openapi`: a spec URL over plain `http` is refused unless its
   host is `localhost` or a loopback IP. The check runs on the configured
   URL and on every redirect. The spec defines the tool names, descriptions
