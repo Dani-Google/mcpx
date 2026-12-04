@@ -2,9 +2,13 @@ package config
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -493,5 +497,99 @@ func TestOpenAPIRelativeServerURLCredentialsAndPorts(t *testing.T) {
 		if pu.String() != want {
 			t.Errorf("stripDefaultPort(%s) = %s, want %s", in, pu, want)
 		}
+	}
+}
+
+func TestSpecRedirectToInternalAddress(t *testing.T) {
+	// target is where a hostile spec host sends the gateway: a service
+	// that is only reachable from inside (here, loopback).
+	var hits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		_, _ = io.WriteString(w, testSpec)
+	}))
+	defer target.Close()
+	_, targetPort, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+
+	var redirectTo string
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTo, http.StatusFound)
+	}))
+	defer origin.Close()
+
+	old := specLookupNetIP
+	defer func() { specLookupNetIP = old }()
+	specLookupNetIP = func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host == "internal.test" {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}
+
+	server := func(extra string) string {
+		return `{"name": "p", "transport": "openapi", "url": "https://api.pets.example.com/v1", "openapi": {"spec": "` + origin.URL + `/openapi.json"` + extra + `}}`
+	}
+	for _, to := range []string{
+		"http://localhost:" + targetPort + "/openapi.json",
+		"http://internal.test:" + targetPort + "/openapi.json",
+		"http://[::ffff:127.0.0.1]:" + targetPort + "/openapi.json",
+		"http://169.254.169.254/latest/meta-data/",
+	} {
+		redirectTo = to
+		_, err := writeOpenAPIConfig(t, "", server(""))
+		if err == nil || !strings.Contains(err.Error(), "internal address") || !strings.Contains(err.Error(), "allow_internal_redirects") {
+			t.Errorf("redirect to %s: err = %v, want an internal-address refusal naming allow_internal_redirects", to, err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the internal target was contacted %d times", hits)
+	}
+
+	// The host the operator named may redirect to itself on another port.
+	redirectTo = "http://127.0.0.1:" + targetPort + "/openapi.json"
+	if _, err := writeOpenAPIConfig(t, "", server("")); err != nil {
+		t.Fatalf("same-host redirect: %v", err)
+	}
+
+	// Opting in follows the redirect.
+	redirectTo = "http://localhost:" + targetPort + "/openapi.json"
+	if _, err := writeOpenAPIConfig(t, "", server(`, "allow_internal_redirects": true`)); err != nil {
+		t.Fatalf("allow_internal_redirects: %v", err)
+	}
+}
+
+func TestAllowInternalRedirectsValidation(t *testing.T) {
+	_, err := writeOpenAPIConfig(t, testSpec, `{"name": "p", "transport": "openapi", "url": "https://api.example.com", "openapi": {"spec": "specs/pets.json", "allow_internal_redirects": true}}`)
+	if err == nil || !strings.Contains(err.Error(), "allow_internal_redirects only applies to a spec URL") {
+		t.Errorf("allow_internal_redirects on a file spec: err = %v", err)
+	}
+}
+
+func TestSpecFetchTrustsProxyAddress(t *testing.T) {
+	// A proxy the operator configured (often on a private address) is
+	// dialed even though redirect targets are checked.
+	d := newSpecDialer("api.example.com")
+	d.guard.LookupNetIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+	}
+	proxy := d.wrapProxy(func(*http.Request) (*url.URL, error) {
+		return url.Parse("http://proxy.corp:3128")
+	})
+	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/openapi.json", nil)
+	if _, err := proxy(req); err != nil {
+		t.Fatal(err)
+	}
+	var dialed []string
+	d.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		dialed = append(dialed, addr)
+		return nil, errors.New("stop")
+	}
+	_, _ = d.DialContext(context.Background(), "tcp", "proxy.corp:3128")
+	if len(dialed) != 1 || dialed[0] != "proxy.corp:3128" {
+		t.Errorf("proxy dial = %v, want proxy.corp:3128 dialed as given", dialed)
+	}
+	// Another port on the proxy host is not the proxy.
+	if _, err := d.DialContext(context.Background(), "tcp", "proxy.corp:8080"); err == nil || !strings.Contains(err.Error(), "internal address") {
+		t.Errorf("dial to proxy host on another port: err = %v, want refusal", err)
 	}
 }

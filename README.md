@@ -407,6 +407,7 @@ servers:
       exclude_tags: [admin]                # optional (also include_tags, exclude_operations)
       max_response_bytes: 1048576          # optional (default 1 MiB)
       allow_http_spec: false               # optional: allow a plain-http spec URL on a non-loopback host
+      allow_internal_redirects: false      # optional: let a spec URL redirect to an internal address on another host
     policy:
       tool_rules:
         createNote:
@@ -442,6 +443,7 @@ The spec can also be fetched from a URL (`spec: https://api.example.com/openapi.
 - needs a `200` response within 30 seconds and rejects specs over 16 MiB
 - verifies TLS against the system trust store and refuses redirects from `https` to `http`
 - refuses plain `http` unless the host is `localhost` or a loopback IP literal, on the first request and on every redirect, and never sends a plain-`http` fetch through `HTTP_PROXY`. The spec defines the tool names and descriptions your MCP clients trust, so an unencrypted fetch lets anyone on the network path inject instructions into them. To accept that risk on a network you control, set `allow_http_spec: true` under `openapi`
+- refuses a redirect to another host that is an internal address: loopback (including `localhost` names), private networks, link-local addresses such as the cloud metadata address `169.254.169.254`, shared (CGNAT) and reserved ranges, and the same addresses written as IPv6 (IPv4-mapped `::ffff:127.0.0.1`, IPv4-compatible, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`). A name that resolves to any internal address is refused, and the connection goes to the address that was checked, so a second DNS answer can't swap one in. The redirect target is chosen by whoever controls the spec host, so without this check that host could make the gateway send requests into your network (SSRF). Redirects to the host in `spec` itself, on any port, are always followed, and so are configured proxies. Through an HTTP proxy, the proxy resolves the name itself, so mcpx can only check the name it resolves locally. If an internal spec host redirects to another internal host on purpose, set `allow_internal_redirects: true` under `openapi`
 - sends no credentials (a URL with `user:pass@` is rejected), so a spec that needs auth to download must be saved to a file for now
 - keeps the query string out of errors and logs (the URL path is shown, so don't put tokens in it)
 
