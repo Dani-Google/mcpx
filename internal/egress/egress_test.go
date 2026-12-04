@@ -58,6 +58,14 @@ func TestInternal(t *testing.T) {
 		{"100::1", true},
 		{"2001::1", true},
 		{"64:ff9b:1::1", true},
+		{"2001:db8::1", true},
+		{"192.0.2.1", true},
+		{"198.51.100.1", true},
+		{"203.0.113.1", true},
+		{"192.88.99.1", true},
+		{"::ffff:0:7f00:1", true},    // IPv4-translated 127.0.0.1
+		{"::ffff:0:a9fe:a9fe", true}, // IPv4-translated 169.254.169.254
+		{"::ffff:0:808:808", false},  // IPv4-translated 8.8.8.8
 		// IPv4 hidden inside IPv6.
 		{"::ffff:127.0.0.1", true},
 		{"::ffff:169.254.169.254", true},
@@ -125,7 +133,7 @@ func TestCheckHost(t *testing.T) {
 		"api.localhost":    true,
 		"missing.example":  true, // lookup error
 	} {
-		_, err := g.CheckHost(ctx, host)
+		err := g.CheckHost(ctx, host)
 		if (err != nil) != wantErr {
 			t.Errorf("CheckHost(%q) err = %v, want error %v", host, err, wantErr)
 		}
@@ -135,59 +143,73 @@ func TestCheckHost(t *testing.T) {
 	}
 }
 
-func TestDialContextRefusesInternalAndDialsCheckedAddress(t *testing.T) {
+func TestDialContext(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
 	_, port, _ := net.SplitHostPort(u.Host)
+	ctx := context.Background()
 
-	var resolved int
-	g := &Guard{LookupNetIP: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
-		resolved++
-		return fakeResolver(map[string][]string{"rebind.example": {"127.0.0.1"}})(ctx, network, host)
-	}}
-	if _, err := g.DialContext(context.Background(), "tcp", net.JoinHostPort("rebind.example", port)); !errors.Is(err, ErrInternal) {
-		t.Fatalf("dial to a name resolving to loopback: err = %v, want ErrInternal", err)
+	var g Guard
+	// An IP literal, a localhost name, and the same loopback address
+	// reached through the real resolver are all refused.
+	for _, host := range []string{"127.0.0.1", "localhost", "::ffff:127.0.0.1"} {
+		if _, err := g.DialContext(ctx, "tcp", net.JoinHostPort(host, port)); !errors.Is(err, ErrInternal) {
+			t.Errorf("dial %s: err = %v, want ErrInternal", host, err)
+		}
 	}
-	if _, err := g.DialContext(context.Background(), "tcp", net.JoinHostPort("127.0.0.1", port)); !errors.Is(err, ErrInternal) {
-		t.Fatalf("dial to loopback literal: err = %v, want ErrInternal", err)
-	}
-	if resolved != 1 {
-		t.Errorf("resolver called %d times, want 1 (IP literals are not resolved)", resolved)
+	if _, err := g.DialContext(ctx, "tcp", "no-port"); err == nil {
+		t.Error("dial without a port succeeded")
 	}
 
 	// A trusted host is dialed as given.
 	g.Trust("127.0.0.1")
-	c, err := g.DialContext(context.Background(), "tcp", net.JoinHostPort("127.0.0.1", port))
+	c, err := g.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
 	if err != nil {
 		t.Fatalf("dial to trusted host: %v", err)
 	}
 	_ = c.Close()
 }
 
-func TestDialContextUsesResolvedAddress(t *testing.T) {
-	// The guard must connect to the address it checked, not resolve the
-	// name again (DNS rebinding). Make the check see a public address and
-	// observe which address the dialer is asked for.
-	var dialed string
-	g := &Guard{
-		LookupNetIP: fakeResolver(map[string][]string{"api.example": {"93.184.215.14"}}),
-		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
-			dialed = addr
-			return nil, errors.New("stop")
-		},
-	}
-	_, _ = g.DialContext(context.Background(), "tcp", "api.example:443")
-	if dialed != "93.184.215.14:443" {
-		t.Errorf("dialed %q, want the checked address 93.184.215.14:443", dialed)
+func TestControl(t *testing.T) {
+	// control sees the resolved address of each connection attempt, so it
+	// is what stops a name that resolves (or re-resolves) to an internal
+	// address.
+	for addr, wantErr := range map[string]bool{
+		"93.184.215.14:443":       false,
+		"[2606:4700::1111]:443":   false,
+		"127.0.0.1:80":            true,
+		"169.254.169.254:80":      true,
+		"[::ffff:10.0.0.1]:80":    true,
+		"[fe80::1%eth0]:80":       true,
+		"[64:ff9b::a9fe:a9fe]:80": true,
+		"not-an-address":          true,
+	} {
+		err := control("tcp4", addr, nil)
+		if (err != nil) != wantErr {
+			t.Errorf("control(%s) err = %v, want error %v", addr, err, wantErr)
+		}
+		if err != nil && !errors.Is(err, ErrInternal) {
+			t.Errorf("control(%s) err = %v, want ErrInternal", addr, err)
+		}
 	}
 }
 
-func TestDialContextBadAddress(t *testing.T) {
-	g := &Guard{}
-	if _, err := g.DialContext(context.Background(), "tcp", "no-port"); err == nil {
-		t.Error("dial without a port succeeded")
+func TestCheckLiteral(t *testing.T) {
+	var g Guard
+	for host, want := range map[string]bool{
+		"internal.example": false, // names are not resolved
+		"93.184.215.14":    false,
+		"10.0.0.1":         true,
+		"localhost":        true,
+		"x.localhost.":     true,
+		"[::1]":            true,
+	} {
+		_, err := g.CheckLiteral(host)
+		if (err != nil) != want {
+			t.Errorf("CheckLiteral(%q) err = %v, want error %v", host, err, want)
+		}
 	}
 }

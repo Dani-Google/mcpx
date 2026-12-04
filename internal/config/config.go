@@ -25,6 +25,7 @@ import (
 
 	"github.com/rohitgollarahalli/mcpx/internal/egress"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
+	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
 )
 
@@ -268,16 +269,6 @@ func IsSpecURL(s string) bool {
 	return strings.HasPrefix(l, "http://") || strings.HasPrefix(l, "https://")
 }
 
-// LoadOpenAPISpec reads and parses an OpenAPI document from a file path or
-// an http(s) URL. YAML documents are converted to JSON first; JSON is valid
-// YAML, so either format works.
-//
-// A URL that is plain http and not loopback is refused unless allowHTTP is
-// set; the same rule applies to every redirect.
-func LoadOpenAPISpec(path string, allowHTTP bool) (*openapi.Spec, error) {
-	return loadOpenAPISpec(path, specFetchOptions{allowHTTP: allowHTTP})
-}
-
 // Load reads the spec this section names, applying its fetch options.
 func (o *OpenAPIConfig) Load() (*openapi.Spec, error) {
 	return loadOpenAPISpec(o.Spec, specFetchOptions{allowHTTP: o.AllowHTTPSpec, allowInternalRedirects: o.AllowInternalRedirects})
@@ -289,6 +280,12 @@ type specFetchOptions struct {
 	allowInternalRedirects bool
 }
 
+// loadOpenAPISpec reads and parses an OpenAPI document from a file path or
+// an http(s) URL. YAML documents are converted to JSON first; JSON is valid
+// YAML, so either format works.
+//
+// A URL that is plain http and not loopback is refused unless allowHTTP is
+// set; the same rule applies to every redirect.
 func loadOpenAPISpec(path string, opts specFetchOptions) (*openapi.Spec, error) {
 	var data []byte
 	var err error
@@ -400,10 +397,11 @@ var specLookupNetIP = net.DefaultResolver.LookupNetIP
 // resolves the target itself and only the redirect check applies.
 type specDialer struct {
 	guard *egress.Guard
-	dial  func(ctx context.Context, network, addr string) (net.Conn, error) // nil: net.Dialer
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error) // proxy dials; nil: net.Dialer
 
-	mu      sync.Mutex
-	proxies map[string]bool // host:port of proxies in use
+	mu       sync.Mutex
+	proxies  map[string]bool                       // host:port of proxies in use, as the transport dials them
+	proxyFor func(*http.Request) (*url.URL, error) // set by wrapProxy
 }
 
 func newSpecDialer(specHost string) *specDialer {
@@ -411,9 +409,6 @@ func newSpecDialer(specHost string) *specDialer {
 	d.guard = &egress.Guard{
 		LookupNetIP: func(ctx context.Context, network, host string) ([]netip.Addr, error) {
 			return specLookupNetIP(ctx, network, host)
-		},
-		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return d.dialer()(ctx, network, addr)
 		},
 	}
 	d.guard.Trust(specHost)
@@ -424,22 +419,29 @@ func (d *specDialer) dialer() func(ctx context.Context, network, addr string) (n
 	if d.dial != nil {
 		return d.dial
 	}
-	var nd net.Dialer
+	nd := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	return nd.DialContext
 }
 
 // wrapProxy records the address of every proxy the transport is told to
-// use, so DialContext can connect to it.
+// use, so DialContext can connect to it. The address is spelled the way
+// net/http dials a proxy (canonicalAddr: IDNA to ASCII, default port by
+// scheme).
 func (d *specDialer) wrapProxy(p func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	d.proxyFor = p
 	return func(req *http.Request) (*url.URL, error) {
 		pu, err := p(req)
 		if err == nil && pu != nil {
+			host := pu.Hostname()
+			if a, err := idna.Lookup.ToASCII(host); err == nil {
+				host = a
+			}
 			port := pu.Port()
 			if port == "" {
 				port = map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[strings.ToLower(pu.Scheme)]
 			}
 			d.mu.Lock()
-			d.proxies[net.JoinHostPort(pu.Hostname(), port)] = true
+			d.proxies[net.JoinHostPort(host, port)] = true
 			d.mu.Unlock()
 		}
 		return pu, err
@@ -463,10 +465,19 @@ func (d *specDialer) DialContext(ctx context.Context, network, addr string) (net
 }
 
 // wrapRedirectPolicy refuses a redirect to an internal host before any
-// other redirect rule, so the error names the more serious problem.
+// other redirect rule, so the error names the more serious problem. When
+// the redirect will go through a proxy, the proxy resolves the name (the
+// gateway may have no DNS for it), so only IP literals and "localhost"
+// names are checked.
 func (d *specDialer) wrapRedirectPolicy(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
-		if _, err := d.guard.CheckHost(req.Context(), req.URL.Hostname()); err != nil {
+		var err error
+		if pu, perr := d.proxyFor(req); perr == nil && pu != nil {
+			_, err = d.guard.CheckLiteral(req.URL.Hostname())
+		} else {
+			err = d.guard.CheckHost(req.Context(), req.URL.Hostname())
+		}
+		if err != nil {
 			if errors.Is(err, egress.ErrInternal) {
 				return fmt.Errorf("refusing redirect to %s: %w", redactSpecURL(req.URL.String()), internalRedirectError(err))
 			}

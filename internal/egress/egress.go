@@ -13,6 +13,8 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // ErrInternal is returned (wrapped) when a destination is an internal
@@ -23,20 +25,26 @@ var ErrInternal = errors.New("destination is an internal address")
 // predicates used in Internal. Sources: the IANA IPv4 and IPv6
 // Special-Purpose Address Registries.
 var internalPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),      // "this network", RFC 791
-	netip.MustParsePrefix("100.64.0.0/10"),  // shared address space (CGNAT), RFC 6598
-	netip.MustParsePrefix("192.0.0.0/24"),   // IETF protocol assignments, RFC 6890
-	netip.MustParsePrefix("198.18.0.0/15"),  // benchmarking, RFC 2544
-	netip.MustParsePrefix("240.0.0.0/4"),    // reserved, includes 255.255.255.255
-	netip.MustParsePrefix("100::/64"),       // discard-only, RFC 6666
-	netip.MustParsePrefix("2001::/32"),      // Teredo, RFC 4380 (embeds an obfuscated IPv4)
-	netip.MustParsePrefix("64:ff9b:1::/48"), // local-use IPv4/IPv6 translation, RFC 8215
-	netip.MustParsePrefix("fec0::/10"),      // deprecated site-local, RFC 3879
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this network", RFC 791
+	netip.MustParsePrefix("100.64.0.0/10"),   // shared address space (CGNAT), RFC 6598
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments, RFC 6890
+	netip.MustParsePrefix("192.0.2.0/24"),    // documentation (TEST-NET-1), RFC 5737
+	netip.MustParsePrefix("192.88.99.0/24"),  // deprecated 6to4 relay anycast, RFC 7526
+	netip.MustParsePrefix("198.51.100.0/24"), // documentation (TEST-NET-2), RFC 5737
+	netip.MustParsePrefix("203.0.113.0/24"),  // documentation (TEST-NET-3), RFC 5737
+	netip.MustParsePrefix("198.18.0.0/15"),   // benchmarking, RFC 2544
+	netip.MustParsePrefix("240.0.0.0/4"),     // reserved, includes 255.255.255.255
+	netip.MustParsePrefix("100::/64"),        // discard-only, RFC 6666
+	netip.MustParsePrefix("2001::/32"),       // Teredo, RFC 4380 (embeds an obfuscated IPv4)
+	netip.MustParsePrefix("2001:db8::/32"),   // documentation, RFC 3849
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // local-use IPv4/IPv6 translation, RFC 8215
+	netip.MustParsePrefix("fec0::/10"),       // deprecated site-local, RFC 3879
 }
 
 var (
-	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96") // RFC 6052
-	sixToFour   = netip.MustParsePrefix("2002::/16")    // RFC 3056
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")    // RFC 6052
+	translated  = netip.MustParsePrefix("::ffff:0:0:0/96") // IPv4-translated, RFC 2765 §2.1
+	sixToFour   = netip.MustParsePrefix("2002::/16")       // RFC 3056
 )
 
 // Internal reports whether a is an address a remote party must not be able
@@ -62,9 +70,9 @@ func Internal(a netip.Addr) bool {
 }
 
 // embeddedIPv4 extracts an IPv4 address that an IPv6 address routes to:
-// IPv4-compatible ::a.b.c.d (RFC 4291 §2.5.5.1, deprecated), the NAT64
-// well-known prefix 64:ff9b::/96 (RFC 6052), and 6to4 2002:V4ADDR::/48
-// (RFC 3056 §2).
+// IPv4-compatible ::a.b.c.d (RFC 4291 §2.5.5.1, deprecated), IPv4-translated
+// ::ffff:0:a.b.c.d (RFC 2765 §2.1, used by SIIT), the NAT64 well-known prefix
+// 64:ff9b::/96 (RFC 6052), and 6to4 2002:V4ADDR::/48 (RFC 3056 §2).
 func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	if !a.Is6() {
 		return netip.Addr{}, false
@@ -74,7 +82,7 @@ func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	switch {
 	case isZero(b[:12]): // :: and ::1 are caught before this is called
 		copy(v4[:], b[12:])
-	case nat64Prefix.Contains(a):
+	case nat64Prefix.Contains(a), translated.Contains(a):
 		copy(v4[:], b[12:])
 	case sixToFour.Contains(a):
 		copy(v4[:], b[2:6])
@@ -94,18 +102,19 @@ func isZero(b []byte) bool {
 }
 
 // Guard checks destinations before connecting. Hosts passed to Trust (the
-// ones the operator named) are dialed as usual; any other host must resolve
-// only to non-internal addresses, and the connection goes to an address
-// that was checked, so a second DNS answer cannot swap in an internal one.
+// ones the operator named) are dialed as usual. For any other host,
+// DialContext refuses "localhost" names and checks every address the dialer
+// is about to connect to (net.Dialer.Control runs after name resolution,
+// for each attempt), so a second DNS answer cannot swap in an internal
+// address, and the dialer keeps its usual timeout and fast IPv6-to-IPv4
+// fallback (RFC 6555).
 //
 // A Guard is safe for concurrent use. The zero value uses the default
-// resolver and dialer.
+// resolver and a dialer with the same settings as http.DefaultTransport.
 type Guard struct {
-	// LookupNetIP resolves host names; nil uses net.DefaultResolver.
+	// LookupNetIP resolves host names for CheckHost; nil uses
+	// net.DefaultResolver.
 	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
-
-	// Dial connects to a checked address; nil uses a zero net.Dialer.
-	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	mu      sync.RWMutex
 	trusted map[string]bool
@@ -133,73 +142,88 @@ func normalizeHost(h string) string {
 	return strings.ToLower(strings.TrimSuffix(h, "."))
 }
 
-// CheckHost returns the addresses host may be reached at, or an error
-// wrapping ErrInternal if host is internal. A trusted host returns
-// (nil, nil) without being resolved. Names under "localhost" are refused
-// without asking DNS (RFC 6761 §6.3). A name with any internal address is
-// refused, so a mixed answer cannot be used to reach the internal one.
-func (g *Guard) CheckHost(ctx context.Context, host string) ([]netip.Addr, error) {
+// CheckLiteral refuses host if it is an internal IP literal or a name under
+// "localhost" (RFC 6761 §6.3), without resolving anything. It returns
+// whether host was an IP literal. Use it where the name is resolved
+// elsewhere, such as by an HTTP proxy.
+func (g *Guard) CheckLiteral(host string) (isIP bool, err error) {
 	if g.Trusted(host) {
-		return nil, nil
+		return false, nil
 	}
 	h := normalizeHost(host)
 	if a, err := netip.ParseAddr(h); err == nil {
 		if Internal(a) {
-			return nil, fmt.Errorf("%s: %w", host, ErrInternal)
+			return true, fmt.Errorf("%s: %w", host, ErrInternal)
 		}
-		return []netip.Addr{a}, nil
+		return true, nil
 	}
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return nil, fmt.Errorf("%s: %w", host, ErrInternal)
+		return false, fmt.Errorf("%s: %w", host, ErrInternal)
+	}
+	return false, nil
+}
+
+// CheckHost returns an error wrapping ErrInternal if host is internal: an
+// internal IP literal, a "localhost" name, or a name with any internal
+// address, so a mixed answer cannot be used to reach the internal one.
+// Trusted hosts pass without being resolved.
+func (g *Guard) CheckHost(ctx context.Context, host string) error {
+	if g.Trusted(host) {
+		return nil
+	}
+	isIP, err := g.CheckLiteral(host)
+	if err != nil || isIP {
+		return err
 	}
 	lookup := g.LookupNetIP
 	if lookup == nil {
 		lookup = net.DefaultResolver.LookupNetIP
 	}
-	addrs, err := lookup(ctx, "ip", h)
+	addrs, err := lookup(ctx, "ip", normalizeHost(host))
 	if err != nil {
-		return nil, err
-	}
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("%s: no addresses", host)
+		return err
 	}
 	for _, a := range addrs {
 		if Internal(a) {
-			return nil, fmt.Errorf("%s resolves to %s: %w", host, a.WithZone(""), ErrInternal)
+			return fmt.Errorf("%s resolves to %s: %w", host, a.WithZone(""), ErrInternal)
 		}
 	}
-	return addrs, nil
+	return nil
 }
 
-// DialContext has the signature of http.Transport.DialContext. Trusted hosts
-// are dialed as given; others are checked with CheckHost and dialed at a
-// checked address, trying each in order.
+// newDialer matches the dialer of http.DefaultTransport.
+func newDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+}
+
+// control refuses a connection to an internal address. address is the
+// resolved "ip:port" the dialer is about to connect to.
+func control(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("%s: %w", address, ErrInternal) // fail closed
+	}
+	if Internal(ap.Addr()) {
+		return fmt.Errorf("%s: %w", ap.Addr().WithZone(""), ErrInternal)
+	}
+	return nil
+}
+
+// DialContext has the signature of http.Transport.DialContext. Trusted
+// hosts are dialed as given; for others, "localhost" names are refused and
+// every address the dialer connects to is checked.
 func (g *Guard) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, err
 	}
-	dial := g.Dial
-	if dial == nil {
-		var d net.Dialer
-		dial = d.DialContext
+	d := newDialer()
+	if g.Trusted(host) {
+		return d.DialContext(ctx, network, addr)
 	}
-	addrs, err := g.CheckHost(ctx, host)
-	if err != nil {
+	if _, err := g.CheckLiteral(host); err != nil {
 		return nil, err
 	}
-	if addrs == nil { // trusted
-		return dial(ctx, network, addr)
-	}
-	var firstErr error
-	for _, a := range addrs {
-		c, err := dial(ctx, network, net.JoinHostPort(a.WithZone("").String(), port))
-		if err == nil {
-			return c, nil
-		}
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-	return nil, firstErr
+	d.Control = control
+	return d.DialContext(ctx, network, addr)
 }
