@@ -7,6 +7,18 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Built with Go](https://img.shields.io/badge/built_with-Go-00ADD8.svg)](https://go.dev)
 
+<p align="center">
+  <img src="docs/images/mcpx-scan.png" alt="mcpx scan output: a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two MCP servers" width="820">
+</p>
+
+<p align="center"><b>Are the MCP servers you already use safe?</b> Find out in one command, with no gateway to deploy:</p>
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh && mcpx scan
+```
+
+<sub>Above: real output from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a> (<code>mcpx scan examples/scan/mcp.json</code>). If mcpx is useful to you, a ⭐ helps others find it.</sub>
+
 ---
 
 ## What is mcpx, in plain English?
