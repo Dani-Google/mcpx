@@ -11,13 +11,14 @@
   <img src="docs/images/mcpx-scan.png" alt="mcpx scan output: a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two MCP servers" width="820">
 </p>
 
-<p align="center"><b>Are the MCP servers you already use safe?</b> Find out in one command, with no gateway to deploy:</p>
+<p align="center"><b>Are the MCP servers you already use safe?</b> Scan the ones configured in Claude Desktop, Claude Code, Cursor, VS Code and other clients, with no gateway to deploy:</p>
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh && mcpx scan
+curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh   # Linux/macOS, installs to ~/.local/bin
+~/.local/bin/mcpx scan
 ```
 
-<sub>Above: real output from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a> (<code>mcpx scan examples/scan/mcp.json</code>). If mcpx is useful to you, a ⭐ helps others find it.</sub>
+<sub>Above: abridged real output (headers, some quotes and findings left out; omitted findings marked …) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>. If mcpx is useful to you, a ⭐ helps others find it.</sub>
 
 ---
 
