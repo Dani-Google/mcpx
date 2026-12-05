@@ -2,7 +2,9 @@
 
 **Secure your MCP servers in 5 minutes. One binary. One config file. No infrastructure to run.**
 
-[![CI](https://github.com/rohitgollarahalli/mcpx/workflows/CI/badge.svg)](https://github.com/rohitgollarahalli/mcpx/actions)
+[![CI](https://github.com/rohitgollarahalli/mcpx/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rohitgollarahalli/mcpx/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rohitgollarahalli/mcpx?sort=semver)](https://github.com/rohitgollarahalli/mcpx/releases/latest)
+[![Go version](https://img.shields.io/github/go-mod/go-version/rohitgollarahalli/mcpx)](go.mod)
 [![Go Report Card](https://goreportcard.com/badge/github.com/rohitgollarahalli/mcpx)](https://goreportcard.com/report/github.com/rohitgollarahalli/mcpx)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Built with Go](https://img.shields.io/badge/built_with-Go-00ADD8.svg)](https://go.dev)

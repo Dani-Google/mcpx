@@ -20,7 +20,7 @@ go build -o mcpx ./cmd/mcpx
 ### Running Tests
 
 ```bash
-go test ./...
+go test -race ./...
 ```
 
 ### Linting
@@ -67,7 +67,7 @@ Open an issue with the `enhancement` label. Describe the use case, not just the 
 1. Fork the repo
 2. Create a branch: `git checkout -b feature/my-feature`
 3. Write your code and tests
-4. Run `go test ./...` and `go vet ./...`
+4. Run `go test -race ./...`, `go vet ./...` and `golangci-lint run`
 5. Commit with a clear message: `feat: add websocket transport support`
 6. Push and open a PR against `main`
 
@@ -102,7 +102,9 @@ Check the [ROADMAP.md](ROADMAP.md) for planned work. High-impact areas:
 
 ## Code of Conduct
 
-Be respectful, be constructive, be kind. We're all here to build something useful.
+Be respectful, be constructive, be kind. We're all here to build something useful. This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+
+Security issues: please use [private reporting](https://github.com/rohitgollarahalli/mcpx/security/advisories/new), not a public issue (see [SECURITY.md](SECURITY.md)).
 
 ## License
 

@@ -1,0 +1,67 @@
+name: Bug report
+description: Something in mcpx does not work as documented
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Security problems go to [private reporting](https://github.com/rohitgollarahalli/mcpx/security/advisories/new), not here.
+        Remove tokens, keys and internal hostnames from anything you paste.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: How to reproduce
+      description: The smallest config and the request or command that shows the bug.
+      placeholder: |
+        mcpx.yaml:
+        servers:
+          - name: demo
+            url: http://localhost:3000/mcp
+
+        Command or request:
+        curl -s localhost:8080/mcp/demo -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: mcpx version
+      description: Output of `mcpx --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Gateway (proxy, transports)
+        - Auth
+        - Policy / rate limiting
+        - Audit / metrics / tracing
+        - Tool integrity pinning
+        - mcpx scan
+        - Install / Docker / release
+        - Docs
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, MCP client (Claude, Cursor, ...), backend MCP server, and Go version if you built from source
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant audit or error output.
+      render: text

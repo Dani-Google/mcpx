@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest a new feature or an improvement
+labels: ["enhancement", "needs triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like mcpx to do?
+      description: If it needs config, show the YAML you would like to write.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: fit
+    attributes:
+      label: Checks
+      options:
+        - label: I checked the [roadmap](https://github.com/rohitgollarahalli/mcpx/blob/main/ROADMAP.md) and open issues
+          required: true
+        - label: I would like to work on this myself
