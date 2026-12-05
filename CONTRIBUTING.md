@@ -50,26 +50,40 @@ internal/
 
 ## How to Contribute
 
+### Picking an issue
+
+1. Look at issues labeled [`good first issue`](https://github.com/rohitgollarahalli/mcpx/labels/good%20first%20issue) (small, well scoped) or [`help wanted`](https://github.com/rohitgollarahalli/mcpx/labels/help%20wanted) (bigger). Each one has a **Done when** list: that is what the PR needs to do.
+2. Skip issues that already have an assignee.
+3. Comment that you would like to take it. The maintainer assigns you, usually within a day or two. Please wait for that before starting, so two people don't work on the same thing.
+4. If the issue says to agree on a design first, write your plan in the issue before coding.
+5. Open a draft PR early if you want feedback.
+
+If an assigned issue has no activity (no comment, commit or PR) for 14 days, it may be unassigned so someone else can pick it up. Just comment if you need more time.
+
 ### Reporting Bugs
 
-Open an issue with:
-- What you did
-- What you expected
-- What happened instead
-- Your Go version and OS
+Use the [bug report form](https://github.com/rohitgollarahalli/mcpx/issues/new/choose). Security problems go to [private reporting](https://github.com/rohitgollarahalli/mcpx/security/advisories/new) instead.
 
 ### Suggesting Features
 
-Open an issue with the `enhancement` label. Describe the use case, not just the solution.
+Use the [feature request form](https://github.com/rohitgollarahalli/mcpx/issues/new/choose). Describe the problem first, then the solution. For questions, use [Discussions](https://github.com/rohitgollarahalli/mcpx/discussions).
 
 ### Submitting Code
 
 1. Fork the repo
-2. Create a branch: `git checkout -b feature/my-feature`
-3. Write your code and tests
+2. Create a branch: `git checkout -b fix/short-name` or `feat/short-name`
+3. Write your code and tests (a bug fix starts with a test that fails without it)
 4. Run `go test -race ./...`, `go vet ./...` and `golangci-lint run`
-5. Commit with a clear message: `feat: add websocket transport support`
-6. Push and open a PR against `main`
+5. Add a line to `CHANGELOG.md` under `## [Unreleased]`
+6. Commit with a clear message: `feat: add websocket transport support`
+7. Push and open a PR against `main` that says `Fixes #<issue number>`
+
+### What happens after you open a PR
+
+- **CI waits for approval.** For pull requests from forks, the maintainer has to approve each CI run before it starts, as a safety measure. A check that says "waiting for approval" is normal.
+- CI runs the build, race tests, vet and golangci-lint (`build`), the tests on the oldest supported Go (`test-min-go`), and `govulncheck`. `build` and `test-min-go` must pass to merge. If `govulncheck` fails because of a new advisory that your change did not cause, say so in the PR.
+- The maintainer reviews the PR. Reply to comments and push fixes to the same branch. Review threads need to be resolved before merging.
+- PRs are squash-merged, so your PR title becomes the commit message on `main`. Use the [Conventional Commits](https://www.conventionalcommits.org/) style in the title.
 
 ### Commit Messages
 
