@@ -111,8 +111,8 @@ release includes everything since the project started.
   are rejected. https-to-http redirects are refused, and a fetched spec
   may only set the base URL on its own host (never via plain http when
   headers are injected); otherwise `url` must be set.
-- `-watch` retries a config that failed to load on later ticks instead of
-  waiting for the file to change again.
+- `-watch` backs off retries of the same failed config up to 5 minutes.
+  Editing the file bypasses the backoff and retries on the next poll.
 
 - `mcpx scan`: a zero-config security scanner for the MCP servers you
   already use. It discovers servers in Claude Desktop, Claude Code, Cursor,

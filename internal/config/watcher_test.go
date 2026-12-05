@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -219,5 +220,64 @@ func TestWatch_IgnoresEmptyFileMidWrite(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("watcher did not reload after the write completed")
+	}
+}
+
+func TestWatch_FailedVersionBackoff(t *testing.T) {
+	t.Run("explicit interval", func(t *testing.T) {
+		checkFailedVersionBackoff(t, 2*time.Second)
+	})
+	t.Run("default interval", func(t *testing.T) {
+		checkFailedVersionBackoff(t, 0)
+	})
+}
+
+func checkFailedVersionBackoff(t *testing.T, pollInterval time.Duration) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, minimalYAML)
+
+	const interval = 2 * time.Second
+	start := time.Unix(0, 0)
+	now := start
+	attempts, reports, reloads := 0, 0, 0
+	loadErr := errors.New("spec unavailable")
+	poll := configPoller(path, pollInterval, func() time.Time { return now }, func(string) (*Config, error) {
+		attempts++
+		now = now.Add(5 * time.Millisecond)
+		return &Config{}, loadErr
+	}, func(*Config) error {
+		reloads++
+		return nil
+	}, func(error) { reports++ })
+
+	writeFile(t, path, updatedYAML)
+	check := func(elapsed time.Duration, wantAttempts, wantReports int) {
+		t.Helper()
+		now = start.Add(elapsed)
+		poll()
+		if attempts != wantAttempts || reports != wantReports {
+			t.Fatalf("at %v: attempts=%d reports=%d, want %d and %d", elapsed, attempts, reports, wantAttempts, wantReports)
+		}
+	}
+
+	var elapsed time.Duration
+	check(elapsed, 1, 1)
+	delays := []int{2, 4, 8, 16, 32, 64, 128, 256, 300, 300}
+	for i, seconds := range delays {
+		elapsed += time.Duration(seconds) * time.Second
+		if time.Duration(seconds)*time.Second > interval {
+			check(elapsed-interval, i+1, 1)
+		}
+		check(elapsed, i+2, 1)
+	}
+
+	writeFile(t, path, invalidYAML)
+	check(elapsed+interval, len(delays)+2, 2)
+	loadErr = nil
+	check(elapsed+2*interval, len(delays)+3, 2)
+	check(elapsed+3*interval, len(delays)+3, 2)
+	if reloads != 1 {
+		t.Fatalf("reloads=%d, want 1", reloads)
 	}
 }
