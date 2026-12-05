@@ -134,10 +134,10 @@ Most MCP gateway solutions require Kubernetes clusters, Docker Desktop, or full 
 | **Install script** (Linux, macOS) | `curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh \| sh` |
 | **Prebuilt binaries** | Download from [Releases](https://github.com/rohitgollarahalli/mcpx/releases) (Linux, macOS, Windows; amd64 and arm64). Verify with `checksums.txt`. |
 | **Docker** (linux/amd64, linux/arm64) | `docker run -p 8080:8080 -v "$PWD/mcpx.yaml:/etc/mcpx/mcpx.yaml" ghcr.io/rohitgollarahalli/mcpx` |
-| **Go** (1.22+) | `go install github.com/rohitgollarahalli/mcpx/cmd/mcpx@latest` |
+| **Go** (1.26+) | `go install github.com/rohitgollarahalli/mcpx/cmd/mcpx@latest` |
 | **From source** | `git clone https://github.com/rohitgollarahalli/mcpx && cd mcpx && go build -o mcpx ./cmd/mcpx` |
 
-The install script takes `MCPX_VERSION=v0.2.0` to pin a release and `INSTALL_DIR=/usr/local/bin` to change the location. The Docker image runs as a non-root user on a distroless base. Use it for the gateway; `mcpx scan` needs to read your local client configs, so run that from a binary.
+The install script takes `MCPX_VERSION=v0.2.0` to pin a release and `INSTALL_DIR=/usr/local/bin` to change the location. The released Docker image runs as a non-root user on a distroless base (the `Dockerfile` for building from source runs as a non-root user on Alpine). Use it for the gateway; `mcpx scan` needs to read your local client configs, so run that from a binary.
 
 ## Quick Start
 

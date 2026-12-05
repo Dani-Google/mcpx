@@ -144,8 +144,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// Injected headers (backend credentials) are set after the stock
 			// director and replace any same-named client header, so a client
 			// can neither see nor override them.
-			orig := p.Director
-			p.Director = func(req *http.Request) {
+			// Director is deprecated since Go 1.26 in favour of Rewrite.
+			// Rewrite also changes how X-Forwarded-* headers are handled, so
+			// the switch gets its own change and review (#30).
+			orig := p.Director //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
+			p.Director = func(req *http.Request) { //nolint:staticcheck // SA1019: see above
 				orig(req)
 				for k, v := range inject {
 					req.Header.Set(k, v)

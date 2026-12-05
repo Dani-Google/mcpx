@@ -6,7 +6,7 @@ Thanks for your interest in mcpx. This document covers how to set up, develop, t
 
 ### Prerequisites
 
-- Go 1.22 or later
+- Go 1.26 or later (a supported Go release)
 - Git
 
 ### Setup

@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -103,20 +102,20 @@ func rsaPublicKey(nB64, eB64 string) (*rsa.PublicKey, error) {
 
 // ecPublicKey decodes an EC JWK and returns the key with the one JWS
 // algorithm its curve is defined for (RFC 7518 section 3.4). The point is
-// validated through crypto/ecdh, which rejects off-curve and identity points.
+// validated by ecdsa.ParseUncompressedPublicKey, which rejects off-curve and
+// identity points.
 func ecPublicKey(crv, xB64, yB64 string) (*ecdsa.PublicKey, string, error) {
 	var (
 		curve elliptic.Curve
-		ec    ecdh.Curve
 		alg   string
 	)
 	switch crv {
 	case "P-256":
-		curve, ec, alg = elliptic.P256(), ecdh.P256(), "ES256"
+		curve, alg = elliptic.P256(), "ES256"
 	case "P-384":
-		curve, ec, alg = elliptic.P384(), ecdh.P384(), "ES384"
+		curve, alg = elliptic.P384(), "ES384"
 	case "P-521":
-		curve, ec, alg = elliptic.P521(), ecdh.P521(), "ES512"
+		curve, alg = elliptic.P521(), "ES512"
 	default:
 		return nil, "", fmt.Errorf("unsupported EC curve %q", crv)
 	}
@@ -127,10 +126,11 @@ func ecPublicKey(crv, xB64, yB64 string) (*ecdsa.PublicKey, string, error) {
 		return nil, "", fmt.Errorf("invalid %s coordinates", crv)
 	}
 	uncompressed := append(append([]byte{4}, x...), y...)
-	if _, err := ec.NewPublicKey(uncompressed); err != nil {
+	pub, err := ecdsa.ParseUncompressedPublicKey(curve, uncompressed)
+	if err != nil {
 		return nil, "", fmt.Errorf("invalid %s point: %w", crv, err)
 	}
-	return &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}, alg, nil
+	return pub, alg, nil
 }
 
 // keyTypes summarizes key types for error messages, e.g. "RSA, EC".

@@ -8,6 +8,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- Releases and the Docker images are now built with a supported Go
+  release (1.27), and the minimum Go version for building from source is
+  1.26. Builds used Go 1.22, which no longer receives security fixes, and
+  `govulncheck` found 56 known vulnerabilities reachable from mcpx code in
+  the Go standard library and in dependencies. Updated
+  `golang.org/x/net`, `golang.org/x/text`, `google.golang.org/grpc` and the
+  OpenTelemetry modules; `govulncheck` now reports none on the current Go
+  1.26 and 1.27 patch releases (build with the latest patch release).
+  CI runs `govulncheck` on every change.
+- JWK EC keys are parsed with `ecdsa.ParseUncompressedPublicKey`, which
+  validates the point, instead of building the key from raw coordinates.
+- GitHub Actions are pinned to commit SHAs, and Dependabot proposes
+  updates for Go modules, Actions and the Docker base image.
+
 - `transport: openapi`: fetching a spec URL no longer follows a redirect
   to another host that is an internal address (loopback, private,
   link-local such as `169.254.169.254`, shared and reserved ranges, and
