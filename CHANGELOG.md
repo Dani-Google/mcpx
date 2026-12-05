@@ -8,6 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- http and sse backends (and the `tools/list` pin for openapi): a client
+  could remove headers the gateway sets by naming them in its `Connection`
+  header. Go's reverse proxy
+  removes the headers listed there after the gateway has added its own, so
+  `Connection: Authorization` dropped injected backend credentials, and
+  `Connection: Accept` on `tools/list` dropped the `Accept:
+  application/json` pin, letting a Streamable HTTP backend answer over SSE
+  and skip tool integrity pinning and list filtering. The gateway now
+  removes the client-named headers itself before adding its own, and keeps
+  only `close` and `keep-alive` in `Connection`. Affects v0.2.0 and
+  earlier.
+- Protocol upgrades (`Connection: Upgrade`, e.g. WebSocket) are no longer
+  passed to backends. After a `101` the connection became a raw tunnel
+  that skipped policy checks, tool integrity pinning and `tools/list`
+  filtering. mcpx does not proxy WebSocket.
+
 - Releases and the Docker images are now built with a supported Go
   release (1.27), and the minimum Go version for building from source is
   1.26. Builds used Go 1.22, which no longer receives security fixes, and

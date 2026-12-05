@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -147,9 +148,10 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// Director is deprecated since Go 1.26 in favour of Rewrite.
 			// Rewrite also changes how X-Forwarded-* headers are handled, so
 			// the switch gets its own change and review (#30).
-			orig := p.Director //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
+			orig := p.Director                     //nolint:staticcheck // SA1019: migration to Rewrite tracked in #30
 			p.Director = func(req *http.Request) { //nolint:staticcheck // SA1019: see above
 				orig(req)
+				dropClientHopHeaders(req.Header)
 				for k, v := range inject {
 					req.Header.Set(k, v)
 				}
@@ -533,4 +535,45 @@ func (g *Gateway) processToolsList(server, client string, body []byte) ([]byte, 
 		return body, false
 	}
 	return newBody, true
+}
+
+// dropClientHopHeaders removes the headers a client named in its Connection
+// header (RFC 9110 section 7.6.1) and keeps only the connection options
+// close and keep-alive there. ReverseProxy does the same removal, but after
+// the director has run, so a client could otherwise name a header the
+// gateway sets (injected credentials, the tools/list Accept pin, trace
+// context) and have it deleted before the request reaches the backend.
+//
+// Protocol upgrades are refused: the Upgrade header and the upgrade option
+// are dropped. After a 101 response ReverseProxy splices the two connections
+// together, and nothing after that would pass policy checks, tool integrity
+// pinning or tools/list filtering. mcpx does not proxy WebSocket.
+func dropClientHopHeaders(h http.Header) {
+	h.Del("Upgrade")
+	vals := h.Values("Connection")
+	if len(vals) == 0 {
+		return
+	}
+	var keep []string
+	for _, v := range vals {
+		for _, tok := range strings.Split(v, ",") {
+			tok = textproto.TrimString(tok)
+			if tok == "" {
+				continue
+			}
+			switch strings.ToLower(tok) {
+			case "close", "keep-alive":
+				keep = append(keep, tok)
+			case "upgrade":
+				// dropped: see above
+			default:
+				h.Del(tok)
+			}
+		}
+	}
+	if len(keep) == 0 {
+		h.Del("Connection")
+		return
+	}
+	h.Set("Connection", strings.Join(keep, ", "))
 }
