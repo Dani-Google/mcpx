@@ -94,7 +94,7 @@ cors:
 # Audit logging
 audit:
   enabled: true
-  output: stdout      # "stdout", "file", or "json"
+  output: stdout      # "stdout" (default) or "file"; entries are always JSON
   # path: /var/log/mcpx/audit.log  # required when output is "file"
 
 # Size caps on what a backend may send back and a client may send. Every field is optional; the

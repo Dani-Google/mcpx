@@ -5,7 +5,7 @@
 # - Bearer token authentication
 # - Strict tool-level policies per server
 # - Rate limiting to control costs
-# - Full audit logging to file
+# - Full audit logging to file (create /var/log/mcpx first, or change the path)
 # - CORS for web-based AI clients
 
 listen: ":8080"
@@ -58,10 +58,10 @@ servers:
 auth:
   enabled: true
   type: bearer
-  token: "${MCPX_AUTH_TOKEN}"  # set via environment variable
+  token: "${env:MCPX_AUTH_TOKEN}"  # set via environment variable
 
   # Or run as an OAuth 2.1 resource server (MCP authorization spec). Tokens are
-  # validated for signature (RS256 via JWKS) and audience (RFC 8707); a token is
+  # validated for signature (RS*, PS*, ES* or EdDSA, via JWKS) and audience (RFC 8707); a token is
   # rejected unless its aud claim names this gateway. mcpx publishes RFC 9728
   # Protected Resource Metadata at /.well-known/oauth-protected-resource.
   #

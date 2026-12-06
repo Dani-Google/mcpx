@@ -45,7 +45,7 @@ Make mcpx the simplest, fastest way to secure MCP servers in production. One bin
 ## Phase 4: Enterprise Security
 
 - [x] OAuth 2.1 authentication (aligned with MCP authorization spec)
-- [x] JWT validation with JWKS endpoint support (RS256)
+- [x] JWT validation with JWKS endpoint support (RS*, PS*, ES* and EdDSA)
 - [x] Audience validation (RFC 8707) + RFC 9728 Protected Resource Metadata
 - [x] Tool integrity pinning — full-schema hashing detects rug-pull/mutation (CVE-2025-54136)
 - [x] Tool-list filtering — hide policy-denied tools from `tools/list`

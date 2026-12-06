@@ -20,6 +20,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Docs: the README is now a short front door with a tested quick start. The
+  feature reference moved to `docs/` (configuration, policy, transports,
+  observability, scanning, architecture, comparison), and the threat model
+  moved from `SECURITY.md` to `docs/security-model.md`, which now lists all
+  supported JWT algorithms instead of "RS256 only". `examples/production.yaml`
+  now uses the valid `${env:NAME}` reference form, and `mcpx.yaml` describes the
+  audit `output` values correctly (#81).
 - **Behaviour change:** client request bodies are now capped at 4 MiB by
   default (`limits.max_request_bytes`). Before, the gateway buffered a body of
   any size. A client that sends more, such as base64 files in tool arguments,

@@ -1,0 +1,254 @@
+# Configuration
+
+mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
+
+## Full example
+
+```yaml
+listen: ":8080"
+
+servers:
+  - name: filesystem
+    url: http://localhost:3001
+    policy:
+      allow_tools:
+        - read_file
+        - list_directory
+      deny_tools:
+        - write_file
+        - delete_file
+
+  - name: database
+    url: http://localhost:3002
+    policy:
+      read_only: true  # blocks tools/call, allows tools/list
+
+  - name: github            # local stdio server, spawned by the gateway
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_..."
+
+auth:
+  enabled: true
+  type: bearer
+  token: "your-secret-token"
+
+audit:
+  enabled: true
+  output: stdout
+
+rate_limit:
+  enabled: true
+  rps: 100
+  burst: 20
+  per_tool: true
+  tool_rps: 10
+  tool_burst: 5
+
+inspection:
+  tool_integrity: enforce   # off | warn | enforce - pin tool schemas, block mutation
+  filter_tools_list: true   # hide policy-denied tools from tools/list responses
+  tools_list_timeout: 30s   # max wait for a tools/list reply once headers arrive (default 30s; 0 or unset = 30s)
+
+limits:                            # size caps; every field optional, values shown are the defaults
+  max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)
+  max_tools_per_server: 10000      # tools in one tools/list reply (enforced when inspection is on)
+  max_response_bytes: 67108864     # any other non-streaming reply (64 MiB)
+  max_sse_event_bytes: 16777216    # one server-sent event (16 MiB); a stream as a whole is not capped
+  max_request_bytes: 4194304       # one client request body (4 MiB); larger is refused with 413
+
+tracing:
+  enabled: true
+  exporter: otlp            # otlp (OTLP/HTTP, default) | stdout (debug)
+  endpoint: localhost:4318  # OTLP/HTTP collector (required for exporter: otlp)
+  sample_ratio: 1.0         # 0.0-1.0, fraction of requests traced (default 1.0)
+
+cache:
+  enabled: true             # per-tool opt-in under servers[].cache.tools
+  max_entries: 1000
+  default_ttl: 60s
+```
+
+The repository's own [`mcpx.yaml`](../mcpx.yaml) is a longer, commented version. More examples are in [`examples/`](../examples/).
+
+## Running and reloading
+
+```bash
+mcpx -c mcpx.yaml                # run with a config (default path: mcpx.yaml)
+mcpx -c mcpx.yaml -watch         # reload when the file changes (polls every 2s)
+mcpx -version                    # print the version
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-c` | `mcpx.yaml` | Path to the config file |
+| `-watch` | off | Reload the config file when it changes |
+| `-watch-interval` | `2s` | How often `-watch` checks the file |
+| `-version`, `-v` | | Print the version and exit |
+
+Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config is rejected and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
+
+## Authentication
+
+`auth.type` is `bearer`, `api_key`, `oauth` or `none`. Requests without valid credentials are rejected before they reach any backend.
+
+- `bearer`: the client sends `Authorization: Bearer <token>`.
+- `api_key`: the client sends the key in a header, `X-API-Key` unless `auth.header` names another.
+- `oauth`: the client sends a JWT access token, described below.
+
+A single `auth.token` identifies the caller as client `default`. To give each caller a name for [per-client policies](policy.md#per-client-policies), audit logs and metrics, list them under `auth.clients` (see the example there).
+
+In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata at `/.well-known/oauth-protected-resource` and advertises it via `WWW-Authenticate` on `401` responses.
+
+```yaml
+auth:
+  enabled: true
+  type: oauth
+  oauth:
+    resource: "https://gateway.example.com/mcp"   # expected token audience
+    jwks_uri: "https://auth.example.com/.well-known/jwks.json"
+    issuer: "https://auth.example.com"             # optional
+    authorization_servers:
+      - "https://auth.example.com"
+    algorithms: [ES256, RS256]                     # optional allow-list (default: all asymmetric)
+```
+
+Each JWKS key is bound to the algorithms its type permits. RSA keys verify `RS*`/`PS*`, each EC curve verifies only its own `ES*` algorithm, and Ed25519 keys verify only `EdDSA`. A key's JWK `alg`, when present, narrows that to exactly one algorithm. A token can therefore never choose to have a key used with a different algorithm, which closes off algorithm-confusion attacks. HMAC (`HS*`) and `none` are never accepted. RSA keys smaller than 2048 bits, encryption keys (`use: enc`), and malformed or off-curve EC keys in the JWKS are skipped.
+
+The credential a client presents to mcpx (the `Authorization` header, or the API-key header) is stripped once it is verified and is **never forwarded to a backend**. Backends that need their own credentials get them through secret injection, described next.
+
+## Secret Injection
+
+Keep backend credentials in the gateway so clients never see them. `servers[].headers` is set on every request forwarded to that backend and replaces any client header with the same name. Values can reference secrets instead of holding them in plain text:
+
+| Reference | Resolves to |
+|---|---|
+| `${env:NAME}` | the environment variable `NAME` |
+| `${file:PATH}` | the contents of `PATH`, with trailing newlines trimmed (works with Docker and Kubernetes secret mounts) |
+| `$${` | a literal `${` |
+
+```yaml
+servers:
+  - name: github
+    url: https://api.githubcopilot.com/mcp/
+    headers:
+      Authorization: "Bearer ${file:/run/secrets/github_token}"
+      X-Tenant: acme
+  - name: local
+    transport: stdio
+    command: npx
+    args: ["-y", "some-mcp-server"]
+    env:
+      API_KEY: ${env:SOME_API_KEY}     # stdio servers get secrets via env
+
+auth:
+  enabled: true
+  type: bearer
+  token: ${env:MCPX_GATEWAY_TOKEN}     # gateway tokens can be references too
+```
+
+References work in `servers[].headers`, `servers[].env`, `auth.token`, `auth.clients[].token`, and `tracing.headers`. Backend URLs are left as written because they show up in logs and on `/servers`. Resolution **fails closed**: an unset variable, an unreadable file, or an empty value stops startup (or rejects the reload). Error messages name the reference and never the value. References are resolved again on every reload. To rotate a credential, update the secret file and send `SIGHUP`; `-watch` only watches the config file itself. Stdio children restart automatically when their resolved env changes.
+
+## Backend TLS and mTLS
+
+`servers[].tls` sets how mcpx connects to an `https` backend. It can trust a private CA, present a client certificate for **mutual TLS**, override the verified server name, and require a minimum TLS version. Health probes use the same settings.
+
+```yaml
+servers:
+  - name: internal-tools
+    url: https://10.0.4.12:8443/mcp
+    tls:
+      ca_file: /etc/mcpx/internal-ca.pem     # replaces system roots for this backend
+      cert_file: /etc/mcpx/gateway.pem       # client certificate (mTLS)
+      key_file: /etc/mcpx/gateway.key
+      server_name: tools.internal            # SNI and verification name (default: the url host)
+      min_version: "1.3"                     # "1.2" (default) or "1.3"
+```
+
+Certificates and keys are loaded and checked when the config loads. A missing file, a CA file with no certificates, or a key that doesn't match its certificate stops startup or rejects the reload, instead of failing on the first request. Files are read again on every reload, so to rotate a certificate, replace the files and send `SIGHUP`. `insecure_skip_verify: true` turns verification off and is meant for local testing only.
+
+## Rate Limiting
+
+Two token-bucket limits, both optional:
+
+```yaml
+rate_limit:
+  enabled: true
+  rps: 100          # global requests per second, all clients together (must be above 0)
+  burst: 20         # bucket size (must be above 0)
+  per_tool: true    # also limit each tool name separately
+  tool_rps: 10
+  tool_burst: 5
+```
+
+A request over a limit gets `429` with a `Retry-After: 1` header. The global limit protects all backends and runs before the request body is read. The per-tool limit has to parse the body to find the tool name, so it runs after the [request size limit](transports.md#size-limits).
+
+## CORS
+
+Browser-based MCP clients need CORS headers. Configure them with:
+
+```yaml
+cors:
+  enabled: true
+  allowed_origins: ["https://app.example.com"]   # "*" allows any origin
+  allowed_methods: [GET, POST, OPTIONS]
+  allowed_headers: [Content-Type, Authorization, X-API-Key, Mcp-Session-Id]
+  max_age: "86400"                               # preflight cache, seconds
+```
+
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+
+## Multi-Server Routing
+
+Register several backends under `servers`. Clients address each one by its `name`: `/mcp/filesystem`, `/mcp/database`, `/mcp/github`. Every server has its own policy, headers, TLS settings and cache rules.
+
+## Circuit Breaker
+
+After a configurable number of consecutive backend failures (transport errors or `5xx`), the gateway fails fast with `503` instead of queueing requests against a dead upstream. After a cooldown, limited probe requests test recovery. State survives config hot-reloads.
+
+```yaml
+circuit_breaker:
+  enabled: true
+  failure_threshold: 5
+  cooldown: 30s
+  half_open_max: 1
+```
+
+## Response Caching
+
+Repeat calls to expensive, idempotent tools can be served from memory instead of the backend. Caching is **deny-by-default**: enabling the section caches nothing until you name a tool.
+
+```yaml
+cache:
+  enabled: true
+  max_entries: 1000        # bounded LRU
+  default_ttl: 60s         # used by tools with no ttl of their own
+  max_body_bytes: 262144   # 256 KiB; larger responses pass through uncached
+  purge_on_reload: false   # true empties the cache on every config reload
+
+servers:
+  - name: docs
+    url: http://localhost:3004
+    cache:
+      tools:
+        search_docs: { ttl: 5m }
+        get_page: {}         # inherits default_ttl
+```
+
+Every response carries `X-Mcpx-Cache: hit|miss`, and hits also carry an `Age` header. Cached entries survive config hot-reloads, and `mcpx_cache_lookups_total` breaks hits and misses down per server and tool.
+
+**What is never cached** - the cache is designed so a wrong answer is impossible rather than unlikely:
+
+- **Anything a client is not allowed to call.** Policy is evaluated *before* the cache, so a newly-denied tool can never be answered from a warm entry.
+- **Failures.** JSON-RPC errors, MCP results with `isError: true`, and non-`200` responses are skipped - a transient blip must not be pinned for the whole TTL.
+- **Streams.** An SSE or event-stream response passes straight through to the client, unbuffered.
+- **Oversized bodies.** Responses past `max_body_bytes` are streamed through, so one huge result cannot evict the whole cache.
+- **Tools you didn't name.** No wildcards, no heuristics about which tools "look" read-only.
+
+Entries are keyed by **server + tool + client identity + canonical arguments**, so two clients with different per-client policies never share one, and argument key order doesn't split entries. Cached bodies are re-pointed at the current request's JSON-RPC `id` before being served, so a client always sees a reply to the request it actually sent.
+
+Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. A waiter whose client disconnects stops waiting instead of outliving its request.
+
+Because a hit costs the backend nothing, the cache sits *in front of* the circuit breaker: cached tools keep answering while a backend is down.

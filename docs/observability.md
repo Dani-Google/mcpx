@@ -1,0 +1,73 @@
+# Observability
+
+mcpx exposes metrics, traces, health checks and an audit log.
+
+## Prometheus Metrics
+
+`GET /metrics` exposes request counts, latencies, tool usage, policy decisions, auth failures and rate-limit hits in the Prometheus text format. Any Prometheus-compatible system can scrape it. The endpoint does not require credentials, so keep it off the public network.
+
+```
+mcpx_requests_total{server="filesystem",method="tools/call",status_code="2xx"} 42
+mcpx_tool_calls_total{server="filesystem",tool="read_file",decision="allow",client="ci-bot"} 38
+mcpx_request_duration_ms_bucket{server="filesystem",le="50"} 35
+mcpx_auth_failures_total 3
+mcpx_rate_limit_hits_total 1
+mcpx_breaker_trips_total 1
+mcpx_breaker_state{server="database"} 1
+mcpx_cache_lookups_total{server="docs",tool="search_docs",result="hit"} 17
+mcpx_cache_entries 24
+```
+
+**Grafana dashboard.** A ready-made dashboard ships in [`deploy/grafana/dashboards/mcpx.json`](../deploy/grafana/dashboards/mcpx.json): request rate, 5xx ratio, p50/p95/p99 latency, allow-vs-deny policy decisions, top and denied tools (per client), auth failures, rate-limit hits, circuit-breaker state, and cache hit ratio, all filterable by server. To see it running against the demo:
+
+```bash
+docker compose --profile observability up --build
+open http://localhost:3000        # Grafana, dashboard pre-loaded (admin/admin to edit)
+```
+
+Already running Prometheus + Grafana? Point Prometheus at mcpx's `/metrics` (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)), then import the JSON via **Dashboards → New → Import** and pick your Prometheus datasource. A unit test fails if a panel queries a metric the gateway no longer exposes, so the dashboard can't silently rot.
+
+## Distributed Tracing (OpenTelemetry)
+
+Emit one OpenTelemetry span per request, exported over **OTLP/HTTP** to Jaeger, Tempo, Grafana, or any OTLP collector. Each request produces a root `mcpx.request` span with child spans for policy evaluation (`mcpx.policy`) and the backend call (`mcpx.proxy`), tagged with the server, MCP method, tool, client, and allow/deny decision. Inbound W3C `traceparent` headers are honored and trace context is propagated to instrumented HTTP backends, so a single trace spans the caller, the gateway, and the upstream server.
+
+```yaml
+tracing:
+  enabled: true
+  exporter: otlp            # otlp (OTLP/HTTP, default) | stdout (debug)
+  endpoint: localhost:4318  # OTLP/HTTP collector
+  service_name: mcpx        # optional (default "mcpx")
+  sample_ratio: 1.0         # optional, 0.0-1.0 (default 1.0)
+  insecure: true            # optional, plain HTTP; set false for TLS
+  headers:                  # optional, e.g. auth for a hosted collector
+    authorization: "Bearer ..."
+```
+
+Tracing is strictly opt-in: when disabled (the default) it is a no-op with negligible overhead, and no exporter connection is made. It uses the OTLP/HTTP exporter (not gRPC) to keep the binary lean. Settings are read once at startup, so changing them needs a restart.
+
+## Deep Health Checks
+
+`/health` probes each backend server and reports individual status, latency, and policy configuration. Returns `degraded` when some backends are down, `unhealthy` when all are down.
+
+```json
+{
+  "status": "degraded",
+  "servers": [
+    {"name": "filesystem", "healthy": true, "latency_ms": 2.1},
+    {"name": "database", "healthy": false, "error": "unreachable: connection refused"}
+  ]
+}
+```
+
+## Audit Logging
+
+Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
+
+```yaml
+audit:
+  enabled: true
+  output: stdout                    # "stdout" (default) or "file"
+  # path: /var/log/mcpx/audit.log   # required when output is "file"
+```
+
+Entries are always JSON. Any `output` other than `file` writes to stdout. A file is opened in append mode with permissions `0644`.

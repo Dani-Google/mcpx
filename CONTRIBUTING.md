@@ -1,6 +1,6 @@
 # Contributing to mcpx
 
-Thanks for your interest in mcpx. This document covers how to set up, develop, test, and submit contributions.
+Thanks for your interest in mcpx. This page covers how to build, test, lint and submit a change.
 
 ## Getting Started
 
@@ -8,6 +8,7 @@ Thanks for your interest in mcpx. This document covers how to set up, develop, t
 
 - Go 1.26 or later (a supported Go release)
 - Git
+- [golangci-lint](https://golangci-lint.run/welcome/install/) v2.15, for the lint step
 
 ### Setup
 
@@ -16,6 +17,8 @@ git clone https://github.com/rohitgollarahalli/mcpx
 cd mcpx
 go build -o mcpx ./cmd/mcpx
 ```
+
+To see your build work, follow the [Quick start](README.md#quick-start).
 
 ### Running the checks locally
 
@@ -33,20 +36,7 @@ make fuzz                    # short fuzz run of the JSON-RPC and config parsers
 
 ## Project Structure
 
-```
-cmd/mcpx/main.go           CLI entrypoint and middleware chain
-internal/
-├── config/config.go        YAML config loading and validation
-├── mcp/message.go          MCP JSON-RPC message types and parsing
-├── proxy/proxy.go          Core reverse proxy with request inspection
-├── auth/auth.go            Bearer token and API key middleware
-├── ratelimit/ratelimit.go  Global and per-tool rate limiting
-├── audit/audit.go          Structured audit logging
-├── policy/policy.go        Tool-level allow/deny policy engine
-├── metrics/metrics.go      Prometheus-compatible metrics
-├── health/health.go        Deep health checking with backend probes
-└── cors/cors.go            CORS middleware for browser clients
-```
+`cmd/mcpx` holds the CLI and the middleware chain. Everything else is a package under `internal/`. [docs/architecture.md](docs/architecture.md) lists every package and the order a request passes through them. Documentation lives in `README.md` and `docs/`.
 
 ## How to Contribute
 
@@ -135,17 +125,13 @@ This covers auth, policy, tool integrity pinning, `tools/list` filtering, rate l
 
 **Docs**
 
-- User-visible change: update `README.md`, `mcpx.yaml` and `CHANGELOG.md` (`## [Unreleased]`). Security fixes go under `### Security` and say which versions are affected.
+- A user-visible change updates the matching page in `docs/` (and `README.md` if it changes the quick start or the feature list), `mcpx.yaml`, and `CHANGELOG.md` (`## [Unreleased]`). Security fixes go under `### Security` and say which versions are affected.
+- Every command, flag, config key and default you write down must match the code. Run the command before you document it.
+- Keep the voice plain: short sentences, active voice, no marketing words.
 
-### What We're Looking For
+### What we're looking for
 
-Check the [ROADMAP.md](ROADMAP.md) for planned work. High-impact areas:
-
-- **Transport support**: SSE, WebSocket, stdio proxying
-- **Security**: OAuth 2.1, JWT validation, mTLS
-- **Observability**: OpenTelemetry integration
-- **Tests**: Integration tests, edge cases, error paths
-- **Documentation**: Architecture docs, usage examples, tutorials
+See [ROADMAP.md](ROADMAP.md) for planned work. Tests (integration tests, edge cases, error paths) and documentation (tutorials, usage examples) are always welcome.
 
 ## Code of Conduct
 
