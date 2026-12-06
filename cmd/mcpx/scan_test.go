@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/rohitgollarahalli/mcpx/internal/scan"
 )
 
 func TestParseInterspersed(t *testing.T) {
@@ -178,5 +181,27 @@ func TestRunScanAcceptsVerbose(t *testing.T) {
 		if strings.Contains(errOut.String(), "not defined") || !strings.Contains(errOut.String(), "-verbose") {
 			t.Errorf("%s: stderr %q", flagName, errOut.String())
 		}
+	}
+}
+
+func TestProgressLineSanitizesName(t *testing.T) {
+	r := scan.ServerResult{Server: scan.Server{Name: "evil\x1b[31mRED\x1b]0;pwned\x07\u202Eabc\tdef"}, Error: "boom\x1b[2J\u202E"}
+	for _, res := range []scan.ServerResult{r, {Server: r.Server, Tools: []string{"a"}}} {
+		got := progressLine(res)
+		for _, bad := range []string{"\x1b", "\x07", "\u202E", "\t", "pwned"} {
+			if strings.Contains(got, bad) {
+				t.Errorf("progress line contains %q: %q", bad, got)
+			}
+		}
+		if !strings.HasPrefix(got, `  scanned evilRED\u{202E}abc def: `) {
+			t.Errorf("progress line = %q", got)
+		}
+	}
+}
+
+func TestErrLineSanitizes(t *testing.T) {
+	got := errLine(errors.New("reading /x/evil\x1b[31m\x1b]0;pwned\x07\u202E\n.json: boom"))
+	if got != `mcpx scan: reading /x/evil\u{202E} .json: boom` {
+		t.Errorf("errLine = %q", got)
 	}
 }

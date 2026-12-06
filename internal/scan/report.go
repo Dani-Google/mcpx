@@ -97,6 +97,12 @@ type TextOptions struct {
 	Verbose bool
 }
 
+// SafeText makes untrusted text (server and tool names, errors) safe to print
+// to a terminal: escape sequences are stripped and invisible or bidi
+// characters are shown as \u{XXXX}. Use it for text output only; JSON and
+// SARIF carry the raw value.
+func SafeText(s string) string { return visible(cleanLine(s)) }
+
 // WriteText renders the report for a terminal.
 func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	p := palette{on: o.Color}
@@ -111,9 +117,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	for _, c := range r.Configs {
 		switch c.Servers {
 		case -1:
-			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), tildify(c.Path), p.dim("("+c.Client+", unreadable)"))
+			fmt.Fprintf(w, "  %s  %s %s\n", p.red("✗"), SafeText(tildify(c.Path)), p.dim("("+SafeText(c.Client)+", unreadable)"))
 		default:
-			fmt.Fprintf(w, "  %s  %s %s\n", p.dim("•"), tildify(c.Path), p.dim(fmt.Sprintf("(%s, %s)", c.Client, plural(c.Servers, "server"))))
+			fmt.Fprintf(w, "  %s  %s %s\n", p.dim("•"), SafeText(tildify(c.Path)), p.dim(fmt.Sprintf("(%s, %s)", SafeText(c.Client), plural(c.Servers, "server"))))
 		}
 	}
 	fmt.Fprintln(w)
@@ -129,7 +135,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		var status string
 		switch {
 		case s.Error != "" && len(s.Tools) == 0:
-			status = p.red("✗ " + s.Error)
+			status = p.red("✗ " + SafeText(s.Error))
 		case len(fs) == 0:
 			status = p.green("✓ no issues")
 		case countAtLeast(fs, SevLow) == 0:
@@ -140,10 +146,10 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		default:
 			status = p.red(plural(countAtLeast(fs, SevLow), "issue"))
 		}
-		fmt.Fprintf(w, "\n  %s  %s  %s\n", p.bold(s.Name), p.dim(s.Transport+" · "+clip(s.Target(), 60)), p.dim(plural(len(s.Tools), "tool")))
+		fmt.Fprintf(w, "\n  %s  %s  %s\n", p.bold(SafeText(s.Name)), p.dim(SafeText(s.Transport)+" · "+clip(SafeText(s.Target()), 60)), p.dim(plural(len(s.Tools), "tool")))
 		fmt.Fprintf(w, "     %s\n", status)
 		if s.Error != "" && len(s.Tools) > 0 {
-			fmt.Fprintf(w, "     %s\n", p.red("! "+s.Error))
+			fmt.Fprintf(w, "     %s\n", p.red("! "+SafeText(s.Error)))
 		}
 		grouped := map[string]*infoGroup{}
 		var order []string
@@ -162,25 +168,25 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 				g.tools = append(g.tools, f.Tool)
 				continue
 			}
-			where := f.Location
+			where := SafeText(f.Location)
 			if f.Tool != "" {
-				where = f.Tool + " › " + f.Location
+				where = SafeText(f.Tool) + " › " + SafeText(f.Location)
 			}
 			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(f.Severity), p.bold(f.Rule), p.dim(where))
-			fmt.Fprintf(w, "              %s\n", f.Message)
+			fmt.Fprintf(w, "              %s\n", SafeText(f.Message))
 			if f.Evidence != "" {
-				fmt.Fprintf(w, "              %s\n", p.dim("“"+f.Evidence+"”"))
+				fmt.Fprintf(w, "              %s\n", p.dim("“"+SafeText(f.Evidence)+"”"))
 			}
 		}
 		for _, key := range order {
 			g := grouped[key]
 			names := uniqueNonEmpty(g.tools)
-			where := g.first.Location
+			where := SafeText(g.first.Location)
 			if len(names) > 0 {
-				where = plural(len(names), "tool") + ": " + joinMax(names, 5)
+				where = plural(len(names), "tool") + ": " + SafeText(joinMax(names, 5))
 			}
 			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(SevInfo), p.bold(g.first.Rule), p.dim(where))
-			fmt.Fprintf(w, "              %s\n", g.first.Message)
+			fmt.Fprintf(w, "              %s\n", SafeText(g.first.Message))
 		}
 	}
 
@@ -401,7 +407,7 @@ func (r *Report) WriteGatewayConfig(w io.Writer) {
 		wrote++
 
 		fmt.Fprintf(w, "  - name: %s\n", q(name))
-		fmt.Fprintf(w, "    # from %s (%s)\n", tildify(s.Source), s.Client)
+		fmt.Fprintf(w, "    # from %s (%s)\n", SafeText(tildify(s.Source)), SafeText(s.Client))
 		if s.Transport == "stdio" {
 			fmt.Fprintln(w, "    transport: stdio")
 			fmt.Fprintf(w, "    command: %s\n", q(s.Command))

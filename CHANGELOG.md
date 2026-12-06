@@ -170,6 +170,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `mcpx scan`: server names, tool names, targets, errors, config paths and
+  finding text in the text report, the live `scanned` line, the final
+  `mcpx scan: <error>` line and the `--emit-config` comments are cleaned like
+  server stderr: escape sequences are removed and bidi or zero-width characters
+  show as `\u{XXXX}`. A hostile config can no longer retitle or recolor the terminal.
+  JSON and SARIF keep the raw names, and SARIF fingerprints are unchanged. (#156)
 - `mcpx scan`: when a server fails to start or answer, the text summary now
   says `1 of 2 servers could not be scanned` (also for skipped servers and
   unreadable configs, or `no tools were inspected`) instead of the green "no

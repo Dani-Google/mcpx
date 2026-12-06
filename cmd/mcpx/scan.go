@@ -125,11 +125,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	// so it never mixes into piped JSON, SARIF, or YAML.
 	if *format == "text" && !*emitConfig && isTerminal(stderr) {
 		opts.Progress = func(r scan.ServerResult) {
-			status := fmt.Sprintf("%d tools", len(r.Tools))
-			if r.Error != "" {
-				status = r.Error
-			}
-			fmt.Fprintf(stderr, "  scanned %s: %s\n", r.Name, status)
+			fmt.Fprintln(stderr, progressLine(r))
 		}
 	}
 
@@ -141,7 +137,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitSignal
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "mcpx scan: %v\n", err)
+		fmt.Fprintln(stderr, errLine(err))
 		return scanExitError
 	}
 
@@ -194,6 +190,19 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		return scanExitError
 	}
 	return scanExitOK
+}
+
+// errLine formats a scan.Run error; it can carry config or baseline paths.
+func errLine(err error) string { return "mcpx scan: " + scan.SafeText(err.Error()) }
+
+// progressLine is the live "scanned" line. The name and error come from an
+// untrusted config or server, so they go through scan.SafeText.
+func progressLine(r scan.ServerResult) string {
+	status := fmt.Sprintf("%d tools", len(r.Tools))
+	if r.Error != "" {
+		status = scan.SafeText(r.Error)
+	}
+	return fmt.Sprintf("  scanned %s: %s", scan.SafeText(r.Name), status)
 }
 
 // scanCoverage counts servers that failed to connect or list tools, and
