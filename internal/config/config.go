@@ -741,7 +741,8 @@ type OAuthConfig struct {
 	// RFC 9728 Protected Resource Metadata document.
 	AuthorizationServers []string `yaml:"authorization_servers"`
 	// JWKSURI is the authorization server's JSON Web Key Set endpoint used to
-	// verify token signatures (RS256).
+	// verify token signatures (RSA, RSA-PSS, ECDSA or Ed25519 keys; see
+	// SupportedJWTAlgorithms and Algorithms).
 	JWKSURI string `yaml:"jwks_uri"`
 	// Issuer, when set, is validated against the token's iss claim.
 	Issuer string `yaml:"issuer"`
