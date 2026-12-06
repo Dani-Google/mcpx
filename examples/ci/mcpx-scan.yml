@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: rohitgollarahalli/mcpx@v0.3.0   # or pin to a commit SHA
+      - uses: rohitgollarahalli/mcpx@v0.4.0   # or pin to a commit SHA
         with:
           paths: .mcp.json .vscode/mcp.json
           fail-on: high

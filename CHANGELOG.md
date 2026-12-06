@@ -6,6 +6,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - TBD
+
+This release adds response inspection (`inspection.tool_results`), secret and
+card-number detection (`inspection.dlp`), `allowed_hosts`, `ops.require_auth`
+and global request limits, and makes `mcpx scan` quieter and harder to fool.
+It also tightens several defaults. Read "Upgrading from 0.3.x" before you
+update a gateway.
+
+### Upgrading from 0.3.x
+
+These are the changes most likely to break a setup that worked on 0.3.x.
+The fix is one line each. Other behaviour changes are listed under Changed,
+Fixed and Security below; read those too if you parse audit logs, rely on
+metric labels, or use the policy engine without inspection.
+
+- **Loopback gateway reached under another name.** With `listen` on a loopback
+  address and no `allowed_hosts`, a request whose `Host` is not `localhost`,
+  `127.0.0.1`, `[::1]` or the gateway's own listen IP now gets `403` (`host_not_allowed`). This hits a
+  reverse proxy that forwards the public `Host`, and names such as
+  `host.docker.internal`. Fix: list those names in `allowed_hosts`, or set
+  `allowed_hosts: ["*"]` to keep the old behaviour.
+- **`cors.enabled: true` with an `allowed_origins` list.** A request with an
+  `Origin` that is not on the list (or any `Origin`, when the list is empty)
+  now gets `403` (`origin_not_allowed`) on every method, and
+  the check also covers `/health`, `/servers` and `/metrics`. Fix: add the
+  origin to the list (`null` passes only if listed). Requests with no
+  `Origin` and configs that allow `*` are unchanged.
+- **Strict config keys.** An unknown or misspelled key anywhere in `mcpx.yaml`
+  now fails the load. A top-level key that only holds a YAML anchor (`x-defaults: &d`) counts as
+  unknown too. Fix: remove or correct the key named in the error.
+- **Audit `client_ip` is a bare IP.** It no longer includes the port
+  (`203.0.113.7`, not `203.0.113.7:51234`). Update log parsers; there is no
+  setting to get the old form back.
+- **4 MiB request body cap.** A larger client request body now gets `413`
+  (`request_too_large`). Fix: raise `limits.max_request_bytes`, for example
+  `33554432` for 32 MiB.
+
 ### Added
 
 - `trusted_proxies` (next to `listen`): CIDR ranges or single IPs of reverse
@@ -703,6 +740,7 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0
