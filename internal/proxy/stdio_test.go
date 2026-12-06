@@ -43,6 +43,10 @@ func stdioHelperMain() {
 		}
 		switch msg.Method {
 		case "tools/list":
+			if os.Getenv("MCPX_STDIO_BAD") == "badtools" {
+				out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"tools": "x"}})
+				continue
+			}
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{
 				"tools": []map[string]any{
 					{"name": "read_file", "description": "read", "inputSchema": map[string]any{"type": "object"}},

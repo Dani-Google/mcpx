@@ -8,6 +8,74 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
+  reply the gateway could not read was passed to the client unchecked: a
+  backend that answered with SSE, a `Content-Encoding` or a status other than
+  200 skipped pinning and filtering. Now:
+  - An SSE reply is parsed as it arrives and reading stops at the first
+    JSON-RPC response whose id equals the request id (by value, string and
+    number kept apart, `1` equals `1.0`); the client gets it as
+    `application/json`. A stream that ends or exceeds 16 MiB without a match,
+    is malformed, or ends an event without a blank line is blocked. Only
+    the first matching response counts (first match wins): later events are
+    never read, so a second response in the same stream is ignored. Per the
+    SSE spec an empty `event:` name means `message` and a leading byte order
+    mark is skipped. A server-to-client request (an event with a method and
+    an id) inside a `tools/list` stream cannot be answered while inspecting,
+    so it is blocked at once instead of waiting for the timeout. Reading any `tools/list` reply is bounded by the new
+    `inspection.tools_list_timeout` (default `30s`; unset or `0` means 30s,
+    a negative value is a config error). The timer starts once the response
+    headers have arrived, so a server that keeps a stream open cannot hold
+    the request.
+  - Any `Content-Encoding` other than `identity`, an oversized body, a 2xx
+    other than 200, and a body that is not exactly one JSON-RPC response
+    object are blocked: batch, trailing data, no result, `tools` missing,
+    `null` or not an array, invalid UTF-8, duplicate keys at any depth, or
+    case-variant keys such as `result` and `RESULT`. A reply carrying a
+    JSON-RPC `error` still passes. A reply must answer the request: its id
+    has to equal the request id by value (a backend error with a null id
+    passes), and the client always gets its own id back, spelled as sent.
+    Stdio `tools/list` replies that fail this check are now blocked with
+    `502`. The stdio client decodes and re-encodes each line with Go before
+    that check, so case-variant keys are normalised there rather than
+    blocked, and a batch line is dropped, so that call times out.
+  - A blocked reply gets a JSON-RPC error that echoes the request id exactly.
+    2xx replies become `502` (and lose `Set-Cookie`, `Location`, `Refresh`
+    and `Link`); non-2xx replies keep the backend's status and headers, and
+    if the body is a well-formed JSON-RPC error with no result it passes as
+    is, so 401 challenges, 404 session expiry and 429 back-off keep working.
+    A notification (no id) answered `202` with an empty body passes. One
+    audit entry records a block.
+  - What the client receives is always re-encoded from the parsed, filtered
+    result, never the backend's original bytes; headers describing the old
+    body (`Etag`, `Digest`, `Content-Md5`, `Content-Range`) are dropped.
+  - The gateway sends `Accept-Encoding: identity` upstream (Go's transport
+    otherwise decompressed gzip with no size limit).
+  - Requests, with inspection on, must be exactly one strictly parsed
+    JSON-RPC message, or they get `400`: no byte order mark, trailing data,
+    invalid UTF-8, duplicate keys at any depth, or case-variant top-level
+    `jsonrpc`/`id`/`method`/`params` keys (`Method`); `id` must not be null
+    (MCP forbids null request ids, and one can never be matched), and must be
+    a string,
+    a number that fits a float64 and is at most 64 characters with an
+    exponent within 400 (so not `1e999`) or null; a message without
+    `method` must carry `result` or `error`; JSON-RPC batch arrays (removed
+    from MCP in the 2025-06-18 revision) are rejected. Previously a body Go
+    could not parse skipped policy and inspection.
+  - `tools/call` params whose `name` or `arguments` key is duplicated or
+    differs only in case, or that have duplicate keys at any depth, get
+    `400`, with or without inspection. This check covers the params keys
+    only; ambiguity in the top-level keys with inspection off is tracked in
+    #50.
+  - Rejections echo the request id when it can be read safely, and use
+    `null` otherwise.
+  - The audit log's `status_code` now records the status the client got
+    (previously it was set to 200 for proxied requests and not written by the
+    text logger).
+
+  With inspection off, nothing changes except the always-on `tools/call`
+  params check above and the audit `status_code`. Fixes #41.
+
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is
   `0`, or if `aud` has the wrong type. Clients sending such tokens get 401.

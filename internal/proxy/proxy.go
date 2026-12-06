@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"github.com/rohitgollarahalli/mcpx/internal/auth"
@@ -46,6 +47,8 @@ type Gateway struct {
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
 	mux      *http.ServeMux
+
+	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
 }
 
 type Backend struct {
@@ -68,6 +71,11 @@ type reqInfo struct {
 	server string
 	method string
 	client string
+	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
+
+	// Set by modifyResponse when it blocks a tools/list reply, so handleMCP
+	// writes the one audit entry for the request.
+	blockReason string
 }
 
 // New builds a gateway. The policy engine and audit logger enforce/record
@@ -88,8 +96,12 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		cache:    cs,
 		mux:      http.NewServeMux(),
 	}
+	g.inspectTimeout = defaultToolsListTimeout
 	if cfg.Inspection != nil {
 		g.filter = cfg.Inspection.FilterToolsList
+		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
+			g.inspectTimeout = d
+		}
 	}
 	if cs.Enabled() {
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
@@ -157,7 +169,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
 				if g.inspect {
-					req.Header.Del("Accept-Encoding")
+					// Explicit identity: with the header unset, Go's transport
+					// asks for gzip and decodes it with no size limit.
+					req.Header.Set("Accept-Encoding", "identity")
 					if info, _ := req.Context().Value(ctxKeyReqInfo).(*reqInfo); info != nil && info.method == mcp.MethodToolsList {
 						req.Header.Set("Accept", "application/json")
 					}
@@ -247,9 +261,35 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	mreq, _ := mcp.ParseRequest(body)
 	client := auth.ClientFrom(r.Context())
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
+	if g.inspect {
+		if reason, code := ambiguousRequest(body); reason != "" {
+			entry.Allowed = false
+			entry.Reason = reason
+			entry.StatusCode = http.StatusBadRequest
+			entry.DurationMs = time.Since(start).Milliseconds()
+			g.audit.Log(entry)
+			writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
+			return
+		}
+	}
+	mreq, _ := mcp.ParseRequest(body)
+	// Policy reads tools/call params with Go's decoder, which matches keys
+	// case-insensitively and keeps the last duplicate; a backend may not.
+	// Refuse a call whose name or arguments are ambiguous, with or without
+	// inspection. Only the params keys are checked here; ambiguity in the
+	// top-level keys with inspection off is tracked in #50.
+	if mreq != nil && mreq.Method == mcp.MethodToolsCall && ambiguousToolCallParams(mreq.Params) {
+		entry.Method = mreq.Method
+		entry.Allowed = false
+		entry.Reason = "tools/call params have duplicate or case-variant keys"
+		entry.StatusCode = http.StatusBadRequest
+		entry.DurationMs = time.Since(start).Milliseconds()
+		g.audit.Log(entry)
+		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), -32602, entry.Reason)
+		return
+	}
 	var toolCall *mcp.ToolCallParams
 	if mreq != nil {
 		entry.Method = mreq.Method
@@ -317,14 +357,15 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.serveStdio(w, r, b, mreq, body, entry, start, cop)
 		return
 	}
+	var info *reqInfo
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
 	if g.inspect || g.breakers.Enabled() {
-		method := ""
+		info = &reqInfo{server: sn, client: client}
 		if mreq != nil {
-			method = mreq.Method
+			info.method, info.id = mreq.Method, mcp.RawID(body)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, &reqInfo{server: sn, method: method, client: client}))
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	}
 	entry.Allowed = true
 	r.URL.Path = "/"
@@ -349,18 +390,135 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
 	}
+	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	if cop != nil && cop.lead {
-		cw := newCaptureWriter(w, g.cache.MaxBodyBytes())
+		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes())
 		b.Proxy.ServeHTTP(cw, r)
 		cop.stored = g.storeCacheable(cop, cw.status, cw.Header().Get("Content-Type"), cw.body())
 		cw.finish()
 	} else {
-		b.Proxy.ServeHTTP(w, r)
+		b.Proxy.ServeHTTP(sw, r)
 	}
 	proxySpan.End()
 	entry.DurationMs = time.Since(start).Milliseconds()
-	entry.StatusCode = http.StatusOK
+	entry.StatusCode = sw.status
+	if info != nil && info.blockReason != "" {
+		entry.Allowed = false
+		entry.Reason = info.blockReason
+	}
 	g.audit.Log(entry)
+}
+
+// safeRPCID returns the request's id exactly as sent when it is a string, a
+// number the gateway accepts as an id, or null, and nil (null) otherwise, so a
+// rejection can be matched by the client without echoing an odd value.
+func safeRPCID(body []byte) json.RawMessage {
+	id := bytes.TrimSpace(mcp.RawID(body))
+	if len(id) == 0 || !validRequestID(id) {
+		return nil
+	}
+	return id
+}
+
+// validRequestID reports whether raw is a JSON-RPC id the gateway accepts: a
+// string, null, or a number that fits a float64 and that an SSE reply can be
+// matched against (see exactNumber).
+func validRequestID(raw []byte) bool {
+	switch {
+	case raw[0] == '"' || string(raw) == "null":
+		return json.Valid(raw)
+	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
+		if _, err := strconv.ParseFloat(string(raw), 64); err != nil {
+			return false
+		}
+		_, ok := exactNumber(raw)
+		return ok
+	}
+	return false
+}
+
+// writeRawRPCError writes a JSON-RPC error that echoes id exactly (null when
+// id is empty).
+func writeRawRPCError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(mcp.NewRawErrorResponse(id, code, msg))
+}
+
+// ambiguousToolCallParams reports whether tools/call params have a name or
+// arguments key that is duplicated or differs only in case, or any duplicate
+// key at any depth.
+func ambiguousToolCallParams(params json.RawMessage) bool {
+	return mcp.CheckExactKeys(params, "name", "arguments") != nil || mcp.CheckNoDuplicateKeys(params) != nil
+}
+
+// ambiguousRequest returns why a request body is refused while inspection is
+// on, with the JSON-RPC error code to use, or "". Policy and inspection read
+// the body with Go's JSON decoder. A body Go rejects (or reads differently)
+// but a lenient backend accepts would skip them as "not MCP" or carry a call
+// the policy never saw, so every non-empty body must be exactly one
+// JSON-RPC message that parses strictly:
+//   - no BOM, no trailing data, valid UTF-8, no duplicate keys at any depth;
+//   - not a batch: MCP removed batching in the 2025-06-18 revision;
+//   - top-level jsonrpc, id, method and params keys match exactly (not "Method");
+//   - id is a string, a number that fits a float64, or null/absent;
+//   - a request has a string method; a client response has result or error;
+//   - tools/call params parse.
+func ambiguousRequest(body []byte) (string, int) {
+	const parseErr, invalid = -32700, -32600
+	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
+		return "request body starts with a byte order mark", parseErr
+	}
+	t := bytes.TrimSpace(body)
+	if len(t) == 0 {
+		return "", 0
+	}
+	if t[0] == '[' {
+		return "JSON-RPC batch requests are not supported", invalid
+	}
+	if !utf8.Valid(t) {
+		return "request body is not valid UTF-8", parseErr
+	}
+	if t[0] != '{' {
+		return "request is not a JSON-RPC message object", invalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method json.RawMessage `json:"method"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := dec.Decode(&msg); err != nil {
+		return "request body is not valid JSON-RPC", parseErr
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "request body has data after the JSON-RPC message", parseErr
+	}
+	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "request has duplicate or case-variant JSON-RPC keys", invalid
+	}
+	if id := bytes.TrimSpace(msg.ID); string(id) == "null" {
+		return "request id must not be null", invalid
+	} else if len(id) > 0 && !validRequestID(id) {
+		return "request id must be a string, null, or a number of at most 64 characters that fits a float64", invalid
+	}
+	if len(msg.Method) == 0 {
+		if len(msg.Result) == 0 && len(msg.Error) == 0 {
+			return "message has no method, result or error", invalid
+		}
+		return "", 0
+	}
+	req, err := mcp.ParseRequest(t)
+	if err != nil || req == nil {
+		return "request method is not a non-empty string", invalid
+	}
+	if req.Method == mcp.MethodToolsCall {
+		if tc, err := mcp.ParseToolCall(req); err != nil || tc == nil {
+			return "tools/call params are not valid", -32602
+		}
+	}
+	return "", 0
 }
 
 // serveStdio bridges one HTTP request onto a stdio backend. Auth, rate
@@ -410,9 +568,20 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		g.setBreakerMetric(b.Name, br)
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		if newBody, changed := g.processToolsList(b.Name, entry.Client, respBody); changed {
-			respBody = newBody
+		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
+		if err != nil {
+			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
+			entry.Allowed = false
+			entry.Reason = reason
+			finish(http.StatusBadGateway)
+			resp := mcp.NewRawErrorResponse(mcp.RawID(body), -32000,
+				"tools/list reply could not be inspected and was blocked: "+err.Error())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			json.NewEncoder(w).Encode(resp)
+			return
 		}
+		respBody = newBody
 	}
 	if cop != nil {
 		w.Header().Set(CacheHeader, "miss")
@@ -443,98 +612,10 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	// Streaming responses (MCP Streamable HTTP / SSE) pass through untouched:
-	// reading the body here would buffer the stream and stall the client.
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return nil
+	if g.inspect && info != nil && info.method == mcp.MethodToolsList {
+		return g.inspectToolsListResponse(resp, info)
 	}
-	if !g.inspect || info == nil || info.method != mcp.MethodToolsList || resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	// We forced identity encoding upstream; if a server compressed anyway,
-	// leave the body alone rather than risk corrupting it.
-	if resp.Header.Get("Content-Encoding") != "" {
-		return nil
-	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return err
-	}
-	newBody, changed := g.processToolsList(info.server, info.client, body)
-	if !changed {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return nil
-	}
-	resp.Body = io.NopCloser(bytes.NewReader(newBody))
-	resp.ContentLength = int64(len(newBody))
-	resp.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
 	return nil
-}
-
-// processToolsList returns a (possibly rewritten) tools/list response body and
-// whether it changed. It drops tools whose schema mutated (enforce mode) and
-// tools the policy forbids (when filtering is enabled), logging integrity
-// violations to the audit trail.
-func (g *Gateway) processToolsList(server, client string, body []byte) ([]byte, bool) {
-	var rpc mcp.Response
-	if err := json.Unmarshal(body, &rpc); err != nil || rpc.Error != nil || len(rpc.Result) == 0 {
-		return body, false
-	}
-	tl, err := mcp.ParseToolsListResult(rpc.Result)
-	if err != nil {
-		return body, false
-	}
-
-	// Schema-integrity pinning: detect mutated tools.
-	drop := make(map[string]bool)
-	if g.tools != nil && g.tools.Enabled() {
-		enforce := g.tools.Mode() == integrity.ModeEnforce
-		for _, v := range g.tools.Check(server, tl.Tools) {
-			reason := "tool schema changed since pinned baseline (possible rug-pull/mutation)"
-			g.audit.Log(audit.Entry{
-				Timestamp: time.Now().UTC(),
-				Server:    server,
-				Method:    mcp.MethodToolsList,
-				Tool:      v.Tool,
-				Allowed:   !enforce,
-				Reason:    reason,
-			})
-			if enforce {
-				drop[v.Tool] = true
-			}
-		}
-	}
-
-	changed := false
-	kept := make([]json.RawMessage, 0, len(tl.Tools))
-	for _, raw := range tl.Tools {
-		name := mcp.ToolName(raw)
-		if drop[name] {
-			changed = true
-			continue
-		}
-		if g.filter && !g.policy.ToolAllowed(server, client, name) {
-			changed = true
-			continue
-		}
-		kept = append(kept, raw)
-	}
-	if !changed {
-		return body, false
-	}
-
-	tl.Tools = kept
-	newResult, err := json.Marshal(tl)
-	if err != nil {
-		return body, false
-	}
-	rpc.Result = newResult
-	newBody, err := json.Marshal(rpc)
-	if err != nil {
-		return body, false
-	}
-	return newBody, true
 }
 
 // dropClientHopHeaders removes the headers a client named in its Connection

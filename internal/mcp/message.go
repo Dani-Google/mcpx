@@ -3,7 +3,124 @@
 // policies, log audit trails, and apply rate limits per tool.
 package mcp
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+// RawResponse is a JSON-RPC response whose id is kept as the exact bytes
+// received. Use it for replies that echo a client's id: decoding the id into
+// an any turns a large integer into a float64 and returns a different value.
+// A nil ID encodes as null.
+type RawResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+// NewRawErrorResponse builds an error reply that echoes id exactly.
+func NewRawErrorResponse(id json.RawMessage, code int, message string) *RawResponse {
+	return &RawResponse{JSONRPC: "2.0", ID: id, Error: &RPCError{Code: code, Message: message}}
+}
+
+// ErrAmbiguousKeys is returned by CheckExactKeys.
+var ErrAmbiguousKeys = errors.New("ambiguous JSON object keys")
+
+// maxKeyCheckDepth bounds the recursion of CheckNoDuplicateKeys.
+const maxKeyCheckDepth = 512
+
+// CheckNoDuplicateKeys returns ErrAmbiguousKeys when any JSON object in data,
+// at any depth, has the same key twice. Go keeps the last value; other parsers
+// keep the first, so the two sides would read different messages. Documents
+// nested deeper than 512 levels also return ErrAmbiguousKeys. Invalid JSON
+// returns nil: callers parse it separately.
+func CheckNoDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	err := walkKeys(dec, 0)
+	if errors.Is(err, ErrAmbiguousKeys) {
+		return err
+	}
+	return nil
+}
+
+func walkKeys(dec *json.Decoder, depth int) error {
+	if depth > maxKeyCheckDepth {
+		return ErrAmbiguousKeys
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			if seen[key] {
+				return ErrAmbiguousKeys
+			}
+			seen[key] = true
+			if err := walkKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := walkKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token() // closing delimiter
+	return err
+}
+
+// CheckExactKeys walks the top-level keys of a JSON object and returns
+// ErrAmbiguousKeys when a key matches one of names only case-insensitively
+// (Go's decoder accepts "Method" for "method"; other parsers do not) or when
+// a name appears more than once. Two parsers disagreeing about such a message
+// is how a request or reply is made to look different to the gateway than to
+// the party behind it. Input that is not a JSON object, or is not valid JSON,
+// returns nil: callers parse it separately and handle those failures.
+func CheckExactKeys(data []byte, names ...string) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, _ := kt.(string)
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+		for _, n := range names {
+			if !strings.EqualFold(key, n) {
+				continue
+			}
+			if key != n || seen[n] {
+				return ErrAmbiguousKeys
+			}
+			seen[n] = true
+		}
+	}
+	return nil
+}
 
 // Request represents a JSON-RPC 2.0 request used by MCP.
 type Request struct {

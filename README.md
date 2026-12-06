@@ -239,6 +239,7 @@ rate_limit:
 inspection:
   tool_integrity: enforce   # off | warn | enforce - pin tool schemas, block mutation
   filter_tools_list: true   # hide policy-denied tools from tools/list responses
+  tools_list_timeout: 30s   # max wait for a tools/list reply once headers arrive (default 30s; 0 or unset = 30s)
 
 tracing:
   enabled: true
@@ -379,7 +380,7 @@ Each client sees its own filtered `tools/list`, audit entries carry the client n
 
 ### 📡 Streaming (SSE) Pass-Through
 
-MCP Streamable HTTP responses (`Content-Type: text/event-stream`) stream through the gateway unbuffered - events reach the client as the backend emits them, and streams may outlive the server's write timeout. Request-side auth, policy, and rate limiting apply as usual. To keep the `tools/list` security guarantee, when inspection is enabled the gateway pins `tools/list` requests to JSON responses (rewrites `Accept`), so integrity pinning and list filtering cannot be bypassed by a streaming response.
+MCP Streamable HTTP responses (`Content-Type: text/event-stream`) stream through the gateway unbuffered - events reach the client as the backend emits them, and streams may outlive the server's write timeout. Request-side auth, policy, and rate limiting apply as usual. To keep the `tools/list` security guarantee, when inspection is enabled the gateway pins `tools/list` requests to JSON responses (rewrites `Accept`), so integrity pinning and list filtering cannot be bypassed by a streaming response. If a backend answers `tools/list` with an event stream anyway, the gateway reads it as it arrives and inspects the first JSON-RPC response whose id matches the request (first match wins; it stops there, so a stream that stays open does not hold the request). Anything it cannot inspect fails closed: a `Content-Encoding` other than `identity`, a status other than `200`, a body over 16 MiB or not complete within `inspection.tools_list_timeout` after the response headers arrive (default 30s; `0` or unset means 30s, negative is rejected), or a body that is not exactly one JSON-RPC response (batch, trailing data, missing `result`, `tools` not an array, invalid UTF-8, duplicate or case-variant keys). The client gets a JSON-RPC error with its request id (`502` for a `2xx` reply; a non-`2xx` reply keeps its status and headers, and passes as is when its body is a plain JSON-RPC error), and one audit entry records the block. What the client receives is always re-encoded from the filtered result. With inspection on, request bodies must be exactly one strictly parsed JSON-RPC message: batches, a byte order mark, trailing data, invalid UTF-8, duplicate keys, case-variant `jsonrpc`/`id`/`method`/`params` keys and ids such as `1e999` or longer than 64 characters are rejected with `400`. `tools/call` params with duplicate or case-variant `name`/`arguments` keys are rejected with `400`, with or without inspection (only the params keys; top-level key ambiguity with inspection off is tracked in #50). Null request ids are rejected with `400` when inspection is on, a JSON reply whose id does not match the request is blocked, and a server-to-client request inside a `tools/list` stream is blocked at once. Stdio `tools/list` replies that fail inspection are blocked with `502`. Other methods still stream.
 
 ### 🖥️ Stdio Transport (Local MCP Servers)
 

@@ -163,6 +163,10 @@ type InspectionConfig struct {
 	// FilterToolsList removes policy-denied tools from tools/list responses
 	// so clients never see tools they are not permitted to call.
 	FilterToolsList bool `yaml:"filter_tools_list"`
+	// ToolsListTimeout bounds how long the gateway waits for a backend to
+	// deliver a tools/list reply it must inspect (default 30s). A reply that
+	// is not complete by then is blocked.
+	ToolsListTimeout Duration `yaml:"tools_list_timeout"`
 }
 
 // ServerConfig defines a backend MCP server.
@@ -873,6 +877,9 @@ func (c *Config) Validate() error {
 	}
 
 	if c.Inspection != nil {
+		if c.Inspection.ToolsListTimeout < 0 {
+			return fmt.Errorf("inspection.tools_list_timeout must not be negative")
+		}
 		switch c.Inspection.ToolIntegrity {
 		case "", "off", "warn", "enforce":
 			// valid

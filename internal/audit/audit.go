@@ -84,6 +84,9 @@ func (l *Logger) Log(entry Entry) {
 	if entry.Cache != "" {
 		a = append(a, "cache", entry.Cache)
 	}
+	if entry.StatusCode != 0 {
+		a = append(a, "status_code", entry.StatusCode)
+	}
 	if entry.DurationMs > 0 {
 		a = append(a, "duration_ms", entry.DurationMs)
 	}
