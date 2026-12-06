@@ -78,7 +78,7 @@ A `tools/call` result is text the model reads, which makes it the usual path for
 `inspection.dlp` is a net with known holes, not a guarantee that no secret leaves. It matches **known token formats and checksummed numbers** in text. It does not catch:
 
 - A secret in a format it has no rule for (add a `custom` rule), or one with no fixed shape, such as a password or a random string. There is no entropy rule, on purpose: it produces too many false positives to switch on by default.
-- A secret that is encoded (base64, hex, URL-encoded), encrypted, compressed, reversed or otherwise changed before it is sent. Only JSON string escapes are undone.
+- A secret that is encoded (base64, hex, URL-encoded), encrypted, compressed, reversed or otherwise changed before it is sent. Only JSON string escapes are undone. A bare JSON number is checked as its text, so a card number written in exponent form (`4.111111111111111e15`) is not reliably found, and a long integer id can match by chance.
 - A secret split across several strings, several SSE events or several calls, or spelled out in words.
 - A secret inside an image, audio or other binary content.
 - A secret a model has paraphrased, or a value that is sensitive only in context (a name, an address, a diagnosis).

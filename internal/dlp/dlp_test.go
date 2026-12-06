@@ -1,8 +1,11 @@
 package dlp
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func scanner(t *testing.T, groups []string, custom ...CustomRule) *Scanner {
@@ -228,4 +231,101 @@ func BenchmarkRedactJSON1MiBAllGroups(b *testing.B) {
 	benchGroups = Groups
 	defer func() { benchGroups = old }()
 	BenchmarkRedactJSON1MiB(b)
+}
+
+func TestBareNumberIsScanned(t *testing.T) {
+	s := scanner(t, []string{"payment_card"})
+	f, err := s.ScanJSON([]byte(`{"card":4111111111111111}`))
+	if err != nil || f["payment_card"] != 1 {
+		t.Fatalf("bare number card: %v %v", f, err)
+	}
+	f, _ = s.ScanJSON([]byte(`{"n":4111111111111112,"x":[1,2.5,-3e2]}`))
+	if f.Total() != 0 {
+		t.Fatalf("non-card numbers flagged: %v", f)
+	}
+}
+
+func TestBareNumberIsRedactedAsString(t *testing.T) {
+	s := scanner(t, []string{"payment_card"})
+	out, f, err := s.RedactJSON([]byte(`{"card":4111111111111111,"ok":12,"l":[4111111111111111]}`))
+	if err != nil || f["payment_card"] != 2 {
+		t.Fatalf("%v %v", f, err)
+	}
+	want := `{"card":"[REDACTED:payment_card]","ok":12,"l":["[REDACTED:payment_card]"]}`
+	if string(out) != want {
+		t.Fatalf("got %s want %s", out, want)
+	}
+}
+
+func TestRedactedKeysStayDistinct(t *testing.T) {
+	s := scanner(t, nil)
+	k := func(c string) string { return "AKIA" + "IOSFODNN7EXAMPL" + c }
+	in := `{"` + k("E") + `":1,"` + k("F") + `":2,"` + k("G") + `":{"` + k("E") + `":3,"` + k("F") + `":4}}`
+	out, f, err := s.RedactJSON([]byte(in))
+	if err != nil || f["aws_access_key_id"] != 5 {
+		t.Fatalf("%v %v", f, err)
+	}
+	if strings.Contains(string(out), "AKIA") {
+		t.Fatalf("secret leaked: %s", out)
+	}
+	want := `{"[REDACTED:aws_access_key_id]":1,"[REDACTED:aws_access_key_id]#2":2,"[REDACTED:aws_access_key_id]#3":{"[REDACTED:aws_access_key_id]":3,"[REDACTED:aws_access_key_id]#2":4}}`
+	if string(out) != want {
+		t.Fatalf("got %s", out)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 3 {
+		t.Fatalf("invalid or collided: %v %v", m, err)
+	}
+}
+
+func TestRedactedKeyAvoidsLiteralCollision(t *testing.T) {
+	s := scanner(t, nil)
+	out, _, _ := s.RedactJSON([]byte(`{"[REDACTED:aws_access_key_id]":1,"AKIAIOSFODNN7EXAMPLE":2}`))
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 2 || strings.Contains(string(out), "AKIA") {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestRedactedNumberIsOneUnit(t *testing.T) {
+	s := scanner(t, []string{"payment_card"})
+	out, f, _ := s.RedactJSON([]byte(`{"a":4111111111111111.5,"b":-4111111111111111,"c":4111111111111111e0}`))
+	if f["payment_card"] != 3 || strings.Contains(string(out), "4111") || strings.Contains(string(out), ".5") || strings.Contains(string(out), "e0") {
+		t.Fatalf("%v %s", f, out)
+	}
+	var m map[string]string
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 3 {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestRedactedKeyAfterSuffixedLiteral(t *testing.T) {
+	s := scanner(t, nil)
+	out, _, _ := s.RedactJSON([]byte(`{"[REDACTED:aws_access_key_id]":1,"[REDACTED:aws_access_key_id]#2":2,"AKIAIOSFODNN7EXAMPLE":3}`))
+	var m map[string]any
+	if err := json.Unmarshal(out, &m); err != nil || len(m) != 3 {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestManyRedactedKeysIsLinear(t *testing.T) {
+	s := scanner(t, nil)
+	var b strings.Builder
+	b.WriteString("{")
+	for i := 0; i < 40000; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `"AKIA%016d":1`, i)
+	}
+	b.WriteString("}")
+	start := time.Now()
+	out, _, err := s.RedactJSON([]byte(b.String()))
+	if err != nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("slow or failed: %v %v", time.Since(start), err)
+	}
+	var m map[string]any
+	if json.Unmarshal(out, &m) != nil || len(m) != 40000 {
+		t.Fatalf("keys lost: %d", len(m))
+	}
 }

@@ -14,6 +14,7 @@ import (
 	"io"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -261,11 +262,11 @@ func (s *Scanner) Redact(text string) (string, Findings) {
 // ErrNotJSON is returned when a document is not exactly one JSON value.
 var ErrNotJSON = errors.New("not a single valid JSON value")
 
-// ScanJSON counts matches in every string value and object key of raw, after
+// ScanJSON counts matches in every string value, object key and bare number of raw, after
 // JSON unescaping, so escaping (A) cannot hide a match.
 func (s *Scanner) ScanJSON(raw []byte) (Findings, error) {
 	f := Findings{}
-	_, err := walk(raw, false, func(str string) string {
+	_, err := walk(raw, false, func(str string, _ bool) string {
 		f.Merge(s.Scan(str))
 		return str
 	})
@@ -275,12 +276,23 @@ func (s *Scanner) ScanJSON(raw []byte) (Findings, error) {
 	return f, nil
 }
 
-// RedactJSON redacts every string value and object key of raw. The output
+// RedactJSON redacts every string value, object key and bare number of raw.
+// A number that matches is written as a JSON string. Redacted keys that would
+// collide get "#2", "#3", ... appended, in order of appearance. The output
 // keeps key order and duplicate keys; strings are re-encoded without HTML
 // escaping. When nothing matches, raw is returned unchanged.
 func (s *Scanner) RedactJSON(raw []byte) ([]byte, Findings, error) {
 	f := Findings{}
-	out, err := walk(raw, true, func(str string) string {
+	out, err := walk(raw, true, func(str string, number bool) string {
+		if number {
+			// The whole number is one unit: no digits are left beside the marker.
+			ms := s.matches(str)
+			if len(ms) == 0 {
+				return str
+			}
+			f[ms[0].id]++
+			return "[REDACTED:" + ms[0].id + "]"
+		}
 		red, ff := s.Redact(str)
 		f.Merge(ff)
 		return red
@@ -297,7 +309,7 @@ func (s *Scanner) RedactJSON(raw []byte) ([]byte, Findings, error) {
 // walk streams the tokens of raw, passing every string through fn. With write
 // set it rebuilds the document from the (possibly changed) tokens. It is
 // iterative, so nesting depth cannot exhaust the stack.
-func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
+func walk(raw []byte, write bool, fn func(str string, number bool) string) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var out bytes.Buffer
@@ -311,6 +323,7 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 		obj     bool
 		wantKey bool
 		n       int
+		keys    map[string]int // marker-like keys written so far (redact mode only)
 	}
 	var stack []frame
 	started := false
@@ -366,19 +379,23 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 			if top >= 0 && stack[top].obj && stack[top].wantKey {
 				stack[top].wantKey = false
 				if write {
-					putString(fn(v))
+					putString(uniqueKey(&stack[top].keys, v, fn(v, false)))
 				} else {
-					fn(v)
+					fn(v, false)
 				}
 				continue
 			}
 			if write {
-				putString(fn(v))
+				putString(fn(v, false))
 			} else {
-				fn(v)
+				fn(v, false)
 			}
 		case json.Number:
-			if write {
+			// A number is scanned as its text. A match cannot stay a number,
+			// so the redacted text is written as a JSON string.
+			if red := fn(v.String(), true); write && red != v.String() {
+				putString(red)
+			} else if write {
 				out.WriteString(v.String())
 			}
 		case bool:
@@ -398,6 +415,41 @@ func walk(raw []byte, write bool, fn func(string) string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: incomplete", ErrNotJSON)
 	}
 	return out.Bytes(), nil
+}
+
+// uniqueKey records the key that is about to be written. A key that was
+// changed (redacted) and is already used in the same object gets "#2", "#3",
+// ... appended, so two different secret keys never merge into one. Only
+// marker-like keys are remembered, which keeps the cost off objects with
+// nothing to redact. Keys that were not changed are written as they are,
+// duplicates included; one that equals a marker produced earlier in the same
+// object stays a duplicate.
+func uniqueKey(seen *map[string]int, orig, key string) string {
+	if key != orig {
+		if *seen == nil {
+			*seen = map[string]int{}
+		}
+		// A per-name counter keeps this linear: restarting at #2 for every
+		// key would be quadratic on an object made of secret keys.
+		base := key
+		next := (*seen)["\x00"+base]
+		for i := max(next, 1); ; i++ {
+			if i >= 2 {
+				key = base + "#" + strconv.Itoa(i)
+			}
+			if _, dup := (*seen)[key]; !dup {
+				(*seen)["\x00"+base] = i + 1
+				break
+			}
+		}
+	}
+	if strings.HasPrefix(key, "[REDACTED:") {
+		if *seen == nil {
+			*seen = map[string]int{}
+		}
+		(*seen)[key] = 1
+	}
+	return key
 }
 
 func containsAny(text string, hints []string) bool {
