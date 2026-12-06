@@ -33,6 +33,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/auth"
 	"github.com/rohitgollarahalli/mcpx/internal/breaker"
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
+	"github.com/rohitgollarahalli/mcpx/internal/clientip"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/cors"
 	"github.com/rohitgollarahalli/mcpx/internal/health"
@@ -427,6 +428,12 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	for _, srv := range cfg.Servers {
 		configured[srv.Name] = true
 	}
+	// Validate already accepted trusted_proxies (proxy.New also checks them);
+	// nil means direct peer only.
+	clients, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		slog.Error("invalid trusted_proxies", "error", err)
+	}
 	refused := func(r *http.Request, reason string) {
 		server := "unknown"
 		if strings.HasPrefix(r.URL.Path, "/mcp/") {
@@ -445,7 +452,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 			Timestamp:  time.Now().UTC(),
 			Server:     server,
 			Method:     r.Method,
-			ClientIP:   r.RemoteAddr,
+			ClientIP:   clients.IP(r),
 			Allowed:    false,
 			Reason:     reason,
 			StatusCode: http.StatusForbidden,

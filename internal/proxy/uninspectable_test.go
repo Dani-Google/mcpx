@@ -225,7 +225,7 @@ func TestGateway_UninspectableToolsListBlocked(t *testing.T) {
 				if sc, _ := e["status_code"].(float64); int(sc) != tc.wantStatus {
 					t.Errorf("audit status = %v, want %d", e["status_code"], tc.wantStatus)
 				}
-				if ip, _ := e["client_ip"].(string); ip != "203.0.113.9:5555" {
+				if ip, _ := e["client_ip"].(string); ip != "203.0.113.9" {
 					t.Errorf("audit client_ip = %v", e["client_ip"])
 				}
 			})

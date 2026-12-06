@@ -76,7 +76,7 @@ func (g *Gateway) refuseTooLarge(w http.ResponseWriter, r *http.Request, server 
 		Timestamp:  time.Now().UTC(),
 		Server:     server,
 		Client:     auth.ClientFrom(r.Context()),
-		ClientIP:   r.RemoteAddr,
+		ClientIP:   g.clients.IP(r),
 		Allowed:    false,
 		Reason:     reason,
 		StatusCode: http.StatusRequestEntityTooLarge,

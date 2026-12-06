@@ -9,6 +9,13 @@ listen: ":8080"
 # allowed_hosts:
 #   - gw.example.com
 
+# Reverse proxies whose X-Forwarded-For may be believed when logging the audit
+# client_ip. Optional; default none, so the header is never read. CIDR ranges
+# or single IPs (a bare IP is /32 or /128). The right-most address that is not
+# itself trusted is logged. The Forwarded header is not supported.
+# trusted_proxies:
+#   - 10.0.0.0/8
+
 # Backend MCP servers to proxy
 servers:
   - name: filesystem

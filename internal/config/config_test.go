@@ -835,3 +835,27 @@ func TestOpsRequireAuth(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustedProxies(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "c.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg, err := Load(write("listen: \"127.0.0.1:8080\"\ntrusted_proxies: [\"10.0.0.0/8\", \"192.0.2.1\", \"2001:db8::/32\", \"::1\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.TrustedProxies) != 4 {
+		t.Fatalf("TrustedProxies = %v", cfg.TrustedProxies)
+	}
+	for _, bad := range []string{"10.0.0.0/33", "nonsense", "example.com", "\"\"", "\"fe80::1%eth0\"", "\"10.0.0.0/8,1.1.1.1\""} {
+		_, err := Load(write("listen: \"127.0.0.1:8080\"\ntrusted_proxies: [\"10.0.0.0/8\", " + bad + "]\n"))
+		if err == nil || !strings.Contains(err.Error(), "trusted_proxies[1]") {
+			t.Errorf("entry %s: err = %v", bad, err)
+		}
+	}
+}

@@ -314,7 +314,7 @@ The gateway serves these endpoints:
 | `GET /metrics` | Prometheus metrics |
 | `GET /.well-known/oauth-protected-resource` | RFC 9728 metadata (only when `auth.type: oauth`) |
 
-By default only `/mcp/` requires credentials: `/health`, `/servers` and `/metrics` are open, so keep them off the public network or set `ops.require_auth: true` to put them behind the same auth (see [Configuration](docs/configuration.md#protecting-health-servers-and-metrics)). To scrape `/metrics` with credentials, see [`deploy/prometheus/prometheus.yml`](deploy/prometheus/prometheus.yml).
+By default only `/mcp/` requires credentials: `/health`, `/servers` and `/metrics` are open, so keep them off the public network or set `ops.require_auth: true` to put them behind the same auth (see [Configuration](docs/configuration.md#protecting-health-servers-and-metrics)). The audit `client_ip` is the peer address without the port. Behind a load balancer, set `trusted_proxies` so it is read from `X-Forwarded-For` instead (see [Configuration](docs/configuration.md#client-ip-behind-a-proxy)); the `Forwarded` header is not supported. To scrape `/metrics` with credentials, see [`deploy/prometheus/prometheus.yml`](deploy/prometheus/prometheus.yml).
 
 ## Documentation
 

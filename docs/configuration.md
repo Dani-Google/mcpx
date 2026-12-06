@@ -312,6 +312,26 @@ allowed_hosts:                 # optional
 
 Limits: this stops a browser that was rebound to your gateway. It does not replace auth: any local process, or anyone who can reach the port and set a `Host` header, still passes. Keep auth on for anything beyond a single-user local setup.
 
+## Client IP behind a proxy
+
+The audit log's `client_ip` is the address of the TCP peer, without the port (`203.0.113.7`, not `203.0.113.7:51244`; IPv6 without brackets or zone, IPv4-mapped IPv6 shown as IPv4). Behind a load balancer or ingress that is the proxy's address. To log the real client, list your proxies:
+
+```yaml
+trusted_proxies:               # optional; default: none
+  - 10.0.0.0/8                 # CIDR range
+  - 192.0.2.10                 # single IP, same as /32
+  - "2001:db8:ffff::/48"       # IPv6 range; a single IPv6 address counts as /128
+```
+
+- Only when the direct peer is inside one of these ranges is `X-Forwarded-For` read. All `X-Forwarded-For` header lines are joined in order and the list is walked from the right: the first address that is not itself trusted is the client. Entries may carry a port (`198.51.100.9:5555`, `[2001:db8::7]:5555`); the port and any IPv6 zone are dropped.
+- If every entry is trusted, the left-most one is used. If the header is missing or empty, the peer is used.
+- If an entry on the way is not an IP address (including an empty entry such as `a,,b`), the header is not trusted and the peer address is logged.
+- Without `trusted_proxies`, or when the peer is not listed, `X-Forwarded-For` is ignored, because any client can send it. List only proxies that you run and that append the address they received the request from (nginx `$proxy_add_x_forwarded_for`, Envoy, HAProxy `option forwardfor` and most cloud load balancers do). A listed proxy that forwards the header without appending lets a client choose its logged address.
+- Do not list a range that includes your clients, such as `0.0.0.0/0`: every peer would then be trusted and any client could choose the address that is logged.
+- The RFC 7239 `Forwarded` header and `X-Real-IP` are not read.
+- The value is used only for the audit `client_ip`, on the audit entries that carry a `client_ip` (the gateway's request entries, including requests refused by the Origin check, the Host check and `limits.max_request_bytes`; the tool-integrity entries have none). It does not affect authentication, rate limiting (which is per gateway or per tool, not per address) or policy, and mcpx does not change the `X-Forwarded-*` headers it sends to backends.
+- Each entry is validated when the config loads: a bad CIDR or address fails with `trusted_proxies[N]: ...`. Reloading (`SIGHUP`, `-watch`) applies a changed list.
+
 ## Multi-Server Routing
 
 Register several backends under `servers`. Clients address each one by its `name`: `/mcp/filesystem`, `/mcp/database`, `/mcp/github`. Every server has its own policy, headers, TLS settings and cache rules.

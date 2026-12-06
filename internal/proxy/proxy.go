@@ -22,6 +22,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/auth"
 	"github.com/rohitgollarahalli/mcpx/internal/breaker"
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
+	"github.com/rohitgollarahalli/mcpx/internal/clientip"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/dlp"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
@@ -51,6 +52,7 @@ type Gateway struct {
 	dlp      *dlpGate         // inspection.dlp; nil when off
 	limits   config.Limits    // size caps on backend replies
 	mux      *http.ServeMux
+	clients  *clientip.Resolver // audit client_ip; nil = direct peer
 
 	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
 
@@ -115,6 +117,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		cache:    cs,
 		mux:      http.NewServeMux(),
 	}
+	cr, err := clientip.New(cfg.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	g.clients = cr
 	g.inspectTimeout = defaultToolsListTimeout
 	g.limits = cfg.EffectiveLimits()
 	if cfg.Inspection != nil {
@@ -328,7 +335,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	client := auth.ClientFrom(r.Context())
-	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
+	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: g.clients.IP(r)}
 	// reject answers 400 with a JSON-RPC error and an audit entry.
 	reject := func(method, reason string, code int) {
 		entry.Method = method

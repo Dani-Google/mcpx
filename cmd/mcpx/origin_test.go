@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -233,5 +235,35 @@ func TestOAuthMetadataRouteIsGuarded(t *testing.T) {
 	}
 	if w := get(h, path, "localhost", map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden {
 		t.Fatalf("bad origin: %d", w.Code)
+	}
+}
+
+func TestRefusalAuditClientIP(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		trusted []string
+		remote  string
+		want    string
+	}{
+		{"port stripped", nil, "203.0.113.7:51244", "203.0.113.7"},
+		{"forged header ignored", nil, "203.0.113.7:1", "203.0.113.7"},
+		{"trusted proxy", []string{"10.0.0.0/8"}, "10.0.0.5:1", "198.51.100.9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "audit.log")
+			cfg := &config.Config{Listen: "127.0.0.1:8080", TrustedProxies: tc.trusted,
+				Audit: &config.AuditConfig{Enabled: true, Output: "file", Path: path}}
+			h, al := buildHandler(cfg, metrics.New(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil)
+			r := httptest.NewRequest(http.MethodGet, "/health", nil)
+			r.Host = "attacker.example"
+			r.RemoteAddr = tc.remote
+			r.Header.Set("X-Forwarded-For", "198.51.100.9")
+			h.ServeHTTP(httptest.NewRecorder(), r)
+			_ = al.Close()
+			data, _ := os.ReadFile(path)
+			if !strings.Contains(string(data), `"client_ip":"`+tc.want+`"`) {
+				t.Errorf("want client_ip %q, got %s", tc.want, data)
+			}
+		})
 	}
 }

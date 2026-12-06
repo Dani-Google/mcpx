@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rohitgollarahalli/mcpx/internal/clientip"
 	"github.com/rohitgollarahalli/mcpx/internal/egress"
 	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
@@ -53,14 +54,18 @@ type Config struct {
 	// guard against DNS rebinding. Empty: on a loopback listen address the
 	// gateway allows localhost, 127.0.0.1 and [::1]; elsewhere any Host. "*"
 	// allows any Host. See internal/hostcheck for the entry forms.
-	AllowedHosts []string                `yaml:"allowed_hosts"`
-	Servers      []ServerConfig          `yaml:"servers"`
-	Auth         *AuthConfig             `yaml:"auth"`
-	Audit        *AuditConfig            `yaml:"audit"`
-	RateLimit    *RateLimitConfig        `yaml:"rate_limit"`
-	CORS         *CORSConfig             `yaml:"cors"`
-	Inspection   *InspectionConfig       `yaml:"inspection"`
-	Clients      map[string]ClientConfig `yaml:"clients"` // per-client policy overrides, keyed by client name
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// TrustedProxies lists CIDR ranges or single IPs of reverse proxies whose
+	// X-Forwarded-For header may be believed when working out the audit
+	// client_ip. Empty (default): the header is never read.
+	TrustedProxies []string                `yaml:"trusted_proxies"`
+	Servers        []ServerConfig          `yaml:"servers"`
+	Auth           *AuthConfig             `yaml:"auth"`
+	Audit          *AuditConfig            `yaml:"audit"`
+	RateLimit      *RateLimitConfig        `yaml:"rate_limit"`
+	CORS           *CORSConfig             `yaml:"cors"`
+	Inspection     *InspectionConfig       `yaml:"inspection"`
+	Clients        map[string]ClientConfig `yaml:"clients"` // per-client policy overrides, keyed by client name
 	// CircuitBreaker fails fast per backend after repeated upstream failures.
 	// Settings are read once at startup (like inspection.tool_integrity) so
 	// breaker state survives config hot-reloads; changing them needs a restart.
@@ -906,6 +911,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := hostcheck.New(c.AllowedHosts); err != nil {
 		return fmt.Errorf("allowed_hosts: %w", err)
+	}
+	if _, err := clientip.New(c.TrustedProxies); err != nil {
+		return err
 	}
 
 	for i, srv := range c.Servers {

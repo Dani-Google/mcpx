@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `trusted_proxies` (next to `listen`): CIDR ranges or single IPs of reverse
+  proxies. When the direct peer is in the list, the audit `client_ip` comes
+  from the right-most `X-Forwarded-For` address that is not itself trusted
+  (all lines walked right to left; all trusted: the left-most; a malformed
+  entry: the peer). Without it the header is never read. Bad entries fail at
+  load. The `Forwarded` header is not supported. Backend `X-Forwarded-*`
+  handling is unchanged.
 - `ops.require_auth` (default `false`): puts `/health`, `/servers` and `/metrics`
   behind the same auth as `/mcp/` (bearer, API key or OAuth), so they return
   `401` without credentials. The default keeps them open, which is what a
@@ -146,6 +153,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The audit `client_ip` no longer includes the TCP port (`203.0.113.7`, not
+  `203.0.113.7:51244`), so entries from one client group together. IPv6 is
+  logged without brackets or zone. See `trusted_proxies` under Added for
+  logging the client behind a proxy.
 - The `tool` label on `mcpx_tool_calls_total` (and, by the cap, `mcpx_cache_lookups_total`) is
   now bounded. A client could call made-up tool names and grow the gateway
   memory and the `/metrics` page without limit. With `inspection.tool_integrity`
