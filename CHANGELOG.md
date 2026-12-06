@@ -309,6 +309,10 @@ metric labels, or use the policy engine without inspection.
   returns changed. With a paginated list (`nextCursor`), nothing is dropped
   until the last page of a list that began at the first page has arrived
   (#124).
+- The base images in `Dockerfile` and `Dockerfile.release` are now pinned by
+  digest (`image:tag@sha256:...`, the multi-arch index digest), so a moved tag
+  cannot change what the same Dockerfile builds, including the image published
+  to ghcr.io. Dependabot opens PRs to move the digests (#112).
 
 ## [0.3.0] - 2026-12-05
 

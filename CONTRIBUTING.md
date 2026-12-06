@@ -122,6 +122,7 @@ This covers auth, policy, tool integrity pinning, `tools/list` filtering, rate l
 - mcpx stays small. Do not add a module without saying in the PR why the standard library or existing code is not enough, and who maintains it. Dependency Review in CI blocks known-vulnerable additions.
 - Keep `go.mod` and `go.sum` tidy (`go mod tidy`).
 - GitHub Actions in workflows are pinned to a full commit SHA with the version in a comment. Dependabot keeps them current.
+- Base images in the root `Dockerfile*` files are pinned as `image:tag@sha256:<digest>` (the multi-arch index digest, from `docker buildx imagetools inspect <image:tag>`). Dependabot updates them; a test fails if one loses its digest.
 
 **Docs**
 

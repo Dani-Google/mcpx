@@ -1,7 +1,7 @@
 # Image used by GoReleaser: the binary is built (and cross-compiled) by
 # GoReleaser, so this only packages it. For a from-source build, use
 # Dockerfile instead.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/mcpx /usr/local/bin/mcpx
 COPY mcpx.yaml /etc/mcpx/mcpx.yaml
