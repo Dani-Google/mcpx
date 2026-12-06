@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // RawResponse is a JSON-RPC response whose id is kept as the exact bytes
@@ -215,6 +216,25 @@ const (
 	MethodPromptGet    = "prompts/get"
 	MethodPromptList   = "prompts/list"
 )
+
+// ValidMethod reports whether m is a method name a gateway can judge exactly
+// as a backend would: non-empty, no leading or trailing whitespace, and no
+// control characters (U+0000 to U+001F, U+007F). A backend that trims the
+// method or stops at a NUL would otherwise run a method the policy never saw
+// under that name (#70).
+func ValidMethod(m string) bool {
+	if m == "" {
+		return false
+	}
+	for _, r := range m {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	first, _ := utf8.DecodeRuneInString(m)
+	last, _ := utf8.DecodeLastRuneInString(m)
+	return !unicode.IsSpace(first) && !unicode.IsSpace(last)
+}
 
 func ParseRequest(data []byte) (*Request, error) {
 	var req Request

@@ -568,8 +568,8 @@ func ambiguousRequest(body []byte) (string, policy.Code, int) {
 		return "", "", 0
 	}
 	req, err := mcp.ParseRequest(t)
-	if err != nil || req == nil {
-		return "request method is not a non-empty string", policy.CodeInvalidMessage, invalid
+	if err != nil || req == nil || !mcp.ValidMethod(req.Method) {
+		return "request method is not a non-empty string without surrounding whitespace or control characters", policy.CodeInvalidMessage, invalid
 	}
 	if req.Method == mcp.MethodToolsCall {
 		if reason := unusableToolCall(req); reason != "" {
@@ -619,7 +619,31 @@ func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
 	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
 		return "duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 	}
+	// Go's decoder reads "method": null (and "") as no method, so the body
+	// would skip policy as "not MCP" while a lenient backend may read the key
+	// differently (#70). A body with no method key at all is still passed
+	// through. Duplicate keys were refused above, so there is one method key.
+	if !methodKeyIsString(t) {
+		return "request method is not a non-empty string without surrounding whitespace or control characters", policy.CodeInvalidMessage, invalid
+	}
 	return "", "", 0
+}
+
+// methodKeyIsString reports whether the top-level object t either has no
+// "method" key or has one whose value is a readable method string (see
+// mcp.ValidMethod). It looks at the raw value: decoding into a string would
+// accept null as "". The checks before it have already judged the cases it
+// lets through: a body that is not an object or does not decode, and
+// duplicate or case-variant keys.
+func methodKeyIsString(t []byte) bool {
+	var msg struct {
+		Method json.RawMessage `json:"method"`
+	}
+	if json.Unmarshal(t, &msg) != nil || len(msg.Method) == 0 {
+		return true
+	}
+	var m string
+	return msg.Method[0] == '"' && json.Unmarshal(msg.Method, &m) == nil && mcp.ValidMethod(m)
 }
 
 // unusableToolCall returns why a tools/call cannot be evaluated, or "": params

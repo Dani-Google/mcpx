@@ -88,8 +88,9 @@ An implementation passes a case when decision, code and (for `reject`)
 3. The server policy and then the client override (if any) are evaluated.
    Order inside one policy: `read_only`, `deny_tools`, `allow_tools`, then
    argument rules. Both policies must allow; the first denial is reported.
-4. A body that is not an MCP request (no `method`, such as `{}`, `null`, an
-   empty body) passes through as `allow`.
+4. A body that is not an MCP request (no `method` key, such as `{}`, `null`, an
+   empty body) passes through as `allow`. A `method` key that is not a
+   non-empty string is `invalid_message`.
 
 ## Reason codes
 
@@ -162,11 +163,17 @@ Decision `reject`:
 
 ## Deliberately lenient cases
 
-Without inspection, a body that is not a request is passed through as
+Without inspection, a body that carries no `method` key is passed through as
 `allow` even when a policy is configured: an empty body, a body of only JSON
-whitespace, `null`, `{}`, and an object whose `method` is `null`. These are
-vectors in `failclosed.yaml` (the `method`: `null` pair is in the same file).
-The `"method":null` case is the questionable one and is tracked in #70.
+whitespace, `null` and `{}`. They name nothing to run, so there is nothing for
+policy to judge. These are vectors in `failclosed.yaml`.
+
+A body whose `method` key is present but is not a non-empty string (`null`,
+a number, a boolean, an array, an object, `""`) is refused as
+`invalid_message` in both modes (#70), and so is a string method with
+leading or trailing whitespace or any control character (U+0000 to U+001F,
+U+007F), such as `"tools/call "`. Duplicate `method` keys are refused as
+`ambiguous_keys` first, so a non-string value cannot hide in either position.
 
 Without inspection the gateway also reads `id` and a few other fields more
 loosely than with it. Same body, different reason code or decision: see

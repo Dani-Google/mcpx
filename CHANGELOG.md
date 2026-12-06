@@ -20,6 +20,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as `invalid_tool_call` (400) and is now forwarded. Cache keys use the exact
   number text, so `1`, `1.0` and `1e0` no longer share a cached reply, and two
   different large integers never do (#69).
+- Policy without inspection no longer forwards a body whose `method` is
+  `null` or an empty string. Such a body was read as "not an MCP request" and
+  skipped policy; it is now refused with 400 `invalid_message`, as it already
+  was with inspection on (#70). Bodies with no `method` key at all (`{}`,
+  `null`, empty) are still passed through. A client response body that also
+  carries `"method": null` or `""` is refused the same way; responses are
+  otherwise not judged. A method string with leading or trailing whitespace
+  or a control character (U+0000 to U+001F, U+007F), such as `"tools/call "`,
+  is refused the same way whenever a policy or inspection is on, since a
+  backend that trims it could run a method the gateway never saw.
 
 ## [0.3.0] - 2026-12-05
 
