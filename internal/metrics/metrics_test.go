@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,4 +156,68 @@ func getMetrics(t *testing.T, c *Collector) string {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 	return w.Body.String()
+}
+
+func TestToolLabelBounded(t *testing.T) {
+	c := New()
+	for i := 0; i < 10000; i++ {
+		c.RecordToolCall("fs", fmt.Sprintf("junk-%d", i), "allow", "")
+	}
+	body := getMetrics(t, c)
+	series := strings.Count(body, "mcpx_tool_calls_total{")
+	if series > MaxToolLabelsPerServer+1 {
+		t.Fatalf("tool series grew to %d, want at most %d", series, MaxToolLabelsPerServer+1)
+	}
+	want := fmt.Sprintf(`mcpx_tool_calls_total{server="fs",tool=%q,decision="allow"} %d`, OverflowToolLabel, 10000-MaxToolLabelsPerServer)
+	if !strings.Contains(body, want) {
+		t.Fatalf("overflow bucket missing or wrong, want %q", want)
+	}
+	// A name already labelled keeps its own series after the cap is hit.
+	c.RecordToolCall("fs", "junk-0", "allow", "")
+	if !strings.Contains(getMetrics(t, c), `tool="junk-0",decision="allow"} 2`) {
+		t.Fatal("existing tool label should keep counting")
+	}
+	// The cap is per server.
+	c.RecordToolCall("other-srv", "fresh", "allow", "")
+	if !strings.Contains(getMetrics(t, c), `server="other-srv",tool="fresh"`) {
+		t.Fatal("second server should have its own budget")
+	}
+}
+
+func TestCacheLookupToolLabelBounded(t *testing.T) {
+	c := New()
+	for i := 0; i < 1000; i++ {
+		c.RecordCacheLookup("fs", fmt.Sprintf("t%d", i), "miss")
+	}
+	if n := strings.Count(getMetrics(t, c), "mcpx_cache_lookups_total{"); n > MaxToolLabelsPerServer+1 {
+		t.Fatalf("cache series grew to %d", n)
+	}
+}
+
+func TestToolLabelLongNameFolds(t *testing.T) {
+	c := New()
+	c.RecordToolCall("fs", strings.Repeat("x", MaxToolLabelBytes+1), "allow", "")
+	c.RecordToolCall("fs", strings.Repeat("y", MaxToolLabelBytes), "allow", "")
+	for i := 0; i < 300; i++ {
+		c.RecordToolCall("fs", strings.Repeat("z", MaxToolLabelBytes+1+i), "allow", "")
+	}
+	c.RecordToolCall("fs", "fresh", "allow", "")
+	body := getMetrics(t, c)
+	if !strings.Contains(body, `tool="fresh"`) {
+		t.Fatal("long names must not use the label budget")
+	}
+	if strings.Contains(body, "xxxx") || !strings.Contains(body, `tool="other",decision="allow"} 301`) {
+		t.Fatalf("long name not folded:\n%s", body)
+	}
+	if !strings.Contains(body, strings.Repeat("y", MaxToolLabelBytes)) {
+		t.Fatal("name at the limit should keep its label")
+	}
+}
+
+func TestRealToolNamedOther(t *testing.T) {
+	c := New()
+	c.RecordToolCall("fs", "other", "allow", "")
+	if !strings.Contains(getMetrics(t, c), `tool="other",decision="allow"} 1`) {
+		t.Fatal("tool named other should be counted")
+	}
 }

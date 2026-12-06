@@ -140,6 +140,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The `tool` label on `mcpx_tool_calls_total` (and, by the cap, `mcpx_cache_lookups_total`) is
+  now bounded. A client could call made-up tool names and grow the gateway
+  memory and the `/metrics` page without limit. With `inspection.tool_integrity`
+  on, only tools in the server's latest `tools/list` get their own series; other
+  names, including calls refused as `tool_not_pinned` (which were not counted
+  before), are counted as `tool="other"`. In all modes a server has at most 256
+  tool labels, the rest fold into `other`. With `enforce`, deny-rate panels can rise because
+  `tool_not_pinned` refusals are now counted. Dashboards that list tools will show
+  an `other` entry. See
+  [docs/observability.md](docs/observability.md#prometheus-metrics) (#84).
+
 - `rate_limit.per_tool` no longer creates a limiter for every tool name a
   client sends. At most 1,024 names get their own bucket; when the table is
   full, buckets that have refilled are dropped (at most once a second), and

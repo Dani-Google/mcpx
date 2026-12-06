@@ -238,6 +238,18 @@ func (s *Store) CheckCall(server, tool string) CallStatus {
 	return CallOK
 }
 
+// Listed reports whether the server's latest tools/list advertised the tool.
+// It is false for every name when pinning is off. The gateway uses it to keep
+// client-chosen tool names out of metric labels.
+func (s *Store) Listed(server, tool string) bool {
+	if !s.Enabled() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listed[key(server, tool)]
+}
+
 // Hash returns the canonical SHA-256 of a tool definition: the same value the
 // gateway pins, independent of key order and whitespace. It lets other
 // components (such as `mcpx scan` baselines) compare tools consistently.

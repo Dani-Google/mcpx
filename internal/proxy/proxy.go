@@ -267,7 +267,19 @@ func (g *Gateway) recordToolCall(server, tool, decision, client string) {
 	if g.metrics == nil || tool == "" {
 		return
 	}
-	g.metrics.RecordToolCall(server, tool, decision, client)
+	g.metrics.RecordToolCall(server, g.toolLabel(server, tool), decision, client)
+}
+
+// toolLabel is the metric label for a tool name. The name comes from the
+// client, so with tool pinning on (warn or enforce) only names in the server's
+// latest tools/list keep their own label and the rest share
+// metrics.OverflowToolLabel. Without pinning the gateway has no list to check
+// against and the collector's per-server cap applies.
+func (g *Gateway) toolLabel(server, tool string) string {
+	if g.tools != nil && g.tools.Enabled() && !g.tools.Listed(server, tool) {
+		return metrics.OverflowToolLabel
+	}
+	return tool
 }
 
 // recordBackendFailure feeds a backend failure to its circuit breaker,
@@ -361,13 +373,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			entry.StatusCode = http.StatusForbidden
 			entry.DurationMs = time.Since(start).Milliseconds()
 			g.audit.Log(entry)
-			// A name the gateway never saw is client-chosen: keep it out of the
-			// metric label so it cannot grow without bound.
-			label := entry.Tool
-			if strings.HasPrefix(reason, string(policy.CodeToolNotPinned)) {
-				label = ""
-			}
-			g.recordToolCall(sn, label, "deny", client)
+			g.recordToolCall(sn, entry.Tool, "deny", client)
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, reason)
 			return
 		}

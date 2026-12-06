@@ -26,9 +26,10 @@ type Collector struct {
 	authFailures    atomic.Int64
 	rateLimitHits   atomic.Int64
 	breakerTrips    atomic.Int64
-	breakerState    map[string]*atomic.Int64 // label: server; 0 closed, 1 open, 2 half-open
-	cacheLookups    map[string]*atomic.Int64 // label: server,tool,result (hit/miss)
-	dlpFindings     map[string]*atomic.Int64 // label: server,direction,rule,action
+	breakerState    map[string]*atomic.Int64       // label: server; 0 closed, 1 open, 2 half-open
+	cacheLookups    map[string]*atomic.Int64       // label: server,tool,result (hit/miss)
+	dlpFindings     map[string]*atomic.Int64       // label: server,direction,rule,action
+	toolLabels      map[string]map[string]struct{} // server -> tool names that own a label
 	cacheEvictions  atomic.Int64
 	cacheEntries    atomic.Int64
 
@@ -55,6 +56,7 @@ func New() *Collector {
 		breakerState:    make(map[string]*atomic.Int64),
 		cacheLookups:    make(map[string]*atomic.Int64),
 		dlpFindings:     make(map[string]*atomic.Int64),
+		toolLabels:      make(map[string]map[string]struct{}),
 		latencySum:      make(map[string]*atomic.Int64),
 		latencyCount:    make(map[string]*atomic.Int64),
 		latencyBuckets:  make(map[string]map[string]*atomic.Int64),
@@ -96,11 +98,54 @@ func (c *Collector) RecordRequest(server, method string, status int, duration ti
 	c.mu.Unlock()
 }
 
+// MaxToolLabelsPerServer caps the distinct tool names that get their own
+// series per server in the tool-labelled metrics. Further names are counted
+// under OverflowToolLabel, so a client cannot grow the series set (and memory)
+// by calling made-up tools. Names the gateway has not seen in the server's
+// tools/list are already folded to OverflowToolLabel by the proxy when
+// inspection.tool_integrity is on; this cap is the backstop for the rest.
+const MaxToolLabelsPerServer = 256
+
+// OverflowToolLabel is the tool label for calls to names that are unknown or
+// over the per-server cap.
+const OverflowToolLabel = "other"
+
+// MaxToolLabelBytes is the longest tool name that can be a label. A longer
+// name is counted as OverflowToolLabel, so a client cannot spend memory with
+// a few huge names (request bodies may be megabytes).
+const MaxToolLabelBytes = 128
+
+// boundTool returns the tool label to use: the name itself while the server
+// has fewer than MaxToolLabelsPerServer labelled names (or the name already
+// has one) and is at most MaxToolLabelBytes long, else OverflowToolLabel.
+func (c *Collector) boundTool(server, tool string) string {
+	if tool == OverflowToolLabel || len(tool) > MaxToolLabelBytes {
+		return OverflowToolLabel
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	names := c.toolLabels[server]
+	if _, ok := names[tool]; ok {
+		return tool
+	}
+	if len(names) >= MaxToolLabelsPerServer {
+		return OverflowToolLabel
+	}
+	if names == nil {
+		names = make(map[string]struct{})
+		c.toolLabels[server] = names
+	}
+	names[tool] = struct{}{}
+	return tool
+}
+
 // RecordToolCall records a tool invocation and its policy decision. The
 // client label is omitted when empty (auth disabled or identity-less);
 // cardinality stays bounded because clients are config-enumerated or a
-// small set of OAuth subjects.
+// small set of OAuth subjects, and the tool label is capped per server (see
+// MaxToolLabelsPerServer).
 func (c *Collector) RecordToolCall(server, tool, decision, client string) {
+	tool = c.boundTool(server, tool)
 	label := fmt.Sprintf("server=%q,tool=%q,decision=%q", server, tool, decision)
 	if client != "" {
 		label = fmt.Sprintf("server=%q,tool=%q,decision=%q,client=%q", server, tool, decision, client)
@@ -146,6 +191,7 @@ func (c *Collector) SetBreakerState(server string, state int64) {
 // "hit" or "miss"; cardinality is bounded because only tools explicitly
 // opted into caching are ever looked up.
 func (c *Collector) RecordCacheLookup(server, tool, result string) {
+	tool = c.boundTool(server, tool)
 	label := fmt.Sprintf("server=%q,tool=%q,result=%q", server, tool, result)
 	c.getOrCreateCounter(c.cacheLookups, label).Add(1)
 }
