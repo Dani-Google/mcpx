@@ -265,7 +265,7 @@ func (c *Client) ensureStartedLocked() error {
 	}
 	c.lastSpawn = time.Now()
 
-	cmd := exec.Command(c.cfg.Command, c.cfg.Args...)
+	cmd := exec.Command(c.cfg.Command, c.cfg.Args...) //nolint:gosec // operator-supplied config path/command
 	cmd.Dir = c.cfg.Dir
 	cmd.Env = os.Environ()
 	for k, v := range c.cfg.Env {

@@ -112,7 +112,7 @@ func resolveRef(ref, where string) (string, error) {
 		}
 		v = val
 	case "file":
-		data, err := os.ReadFile(arg)
+		data, err := os.ReadFile(arg) //nolint:gosec // operator-supplied config path/command
 		if err != nil {
 			return "", fmt.Errorf("%s: reading secret file: %w", where, err)
 		}

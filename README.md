@@ -6,6 +6,7 @@
 [![Release](https://img.shields.io/github/v/release/rohitgollarahalli/mcpx?sort=semver)](https://github.com/rohitgollarahalli/mcpx/releases/latest)
 [![Go version](https://img.shields.io/github/go-mod/go-version/rohitgollarahalli/mcpx)](go.mod)
 [![Go Report Card](https://goreportcard.com/badge/github.com/rohitgollarahalli/mcpx)](https://goreportcard.com/report/github.com/rohitgollarahalli/mcpx)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/rohitgollarahalli/mcpx/badge)](https://scorecard.dev/viewer/?uri=github.com/rohitgollarahalli/mcpx)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Built with Go](https://img.shields.io/badge/built_with-Go-00ADD8.svg)](https://go.dev)
 

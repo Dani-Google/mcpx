@@ -227,7 +227,7 @@ type baselineServer struct {
 // tools become findings and keep their original pin unless update is set.
 func applyBaseline(path string, results []ServerResult, update bool) (created bool, findings []Finding, err error) {
 	bl := baselineFile{Version: 1, Servers: map[string]baselineServer{}}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied baseline path
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		created = true

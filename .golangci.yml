@@ -3,7 +3,22 @@ version: "2"
 linters:
   # Standard set: errcheck, govet, ineffassign, staticcheck, unused.
   default: standard
+  # Added on top of the standard set:
+  #   gosec     security checks (hard-coded credentials, weak crypto, unsafe
+  #             file modes, subprocesses, TLS settings, ...)
+  #   bodyclose HTTP response bodies that are never closed
+  enable:
+    - gosec
+    - bodyclose
   settings:
+    gosec:
+      # G104 (unchecked errors) duplicates errcheck, which has the reviewed
+      # exclude list below. G204 and G304 (subprocess or file path from a
+      # variable) are suppressed one line at a time with //nolint:gosec on
+      # the few places that take them from operator config, so a new
+      # occurrence gets reviewed.
+      excludes:
+        - G104
     errcheck:
       # Error returns that are deliberately ignored throughout the gateway:
       # failures writing an HTTP response can't be reported to the client
@@ -25,3 +40,24 @@ linters:
       - path: _test\.go
         linters:
           - errcheck
+      # Tests create temp files and dirs with ordinary modes on purpose.
+      - path: _test\.go
+        linters:
+          - gosec
+      # The demo servers are local fixtures for the examples, not shipped code.
+      - path: ^examples/
+        linters:
+          - gosec
+      # G402: insecure_skip_verify is an explicit, documented, testing-only
+      # opt-in, and is rejected when combined with ca_file.
+      - path: internal/config/tls\.go
+        text: "G402"
+      # G705: the cache replays a stored JSON-RPC response with the backend's
+      # content type. It is not rendered as HTML. Remove when proxy/cache.go
+      # is next touched, if the rule can be satisfied without noise.
+      - path: internal/proxy/cache\.go
+        text: "G705"
+      # G302: audit log created 0644. Real finding, tracked in #53. Remove
+      # this exclusion when #53 is fixed.
+      - path: internal/audit/audit\.go
+        text: "G302"

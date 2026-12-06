@@ -176,7 +176,7 @@ func loadFile(path, client string) ([]Server, error) {
 	if client == "mcpx" {
 		return loadMCPXConfig(path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied config path
 	if err != nil {
 		return nil, err
 	}

@@ -297,7 +297,7 @@ func loadOpenAPISpec(path string, opts specFetchOptions) (*openapi.Spec, error) 
 		data, err = fetchOpenAPISpec(path, opts)
 		path = redactSpecURL(path)
 	} else {
-		data, err = os.ReadFile(path)
+		data, err = os.ReadFile(path) //nolint:gosec // operator-supplied config path/command
 	}
 	if err != nil {
 		return nil, fmt.Errorf("reading openapi spec: %w", err)
@@ -701,7 +701,7 @@ func LoadSkippingSpecURLs(path string) (*Config, error) {
 
 func load(path string, skipSpecFetch bool) (*Config, error) {
 	started := time.Now()
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied config path/command
 	if err != nil {
 		return nil, fmt.Errorf("reading config file: %w", err)
 	}
