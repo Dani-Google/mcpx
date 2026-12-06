@@ -180,6 +180,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   known MCP method from the client-supplied `X-MCP-Method` header (not
   verified against the body) or the HTTP method, else `OTHER`. Series that used to carry
   made-up names now appear under `server="unknown"` (#139).
+- `mcpx scan` now removes whole terminal escape sequences from a server's
+  stderr, not just the ESC byte. Color codes (`ESC[31m`), cursor moves, OSC
+  window-title strings (ended by BEL or `ESC \`) and C1 controls no longer
+  leave text such as `[31m` or `]0;pwned` in the output. A tab or line
+  break becomes a space, so words no longer run together. With `-v`, stderr
+  lines now escape bidi and zero-width characters (`\u{202E}`) like the
+  error tail does, instead of printing them raw. The server name in the
+  `[name]` prefix is sanitized the same way. (#152)
 - The audit `client_ip` no longer includes the TCP port (`203.0.113.7`, not
   `203.0.113.7:51244`), so entries from one client group together. IPv6 is
   logged without brackets or zone. See `trusted_proxies` under Added for

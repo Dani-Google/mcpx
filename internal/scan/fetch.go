@@ -83,16 +83,105 @@ func (t *stderrTail) String() string {
 	return clip(strings.Join(t.lines, " | "), 300)
 }
 
-// cleanLine drops control characters (ANSI escapes, carriage returns) from a
-// line an untrusted server wrote, so it cannot repaint or forge report lines
-// on the terminal or smuggle them into JSON and SARIF output.
+// cleanLine sanitises a line an untrusted server wrote, so it cannot repaint
+// or forge report lines on the terminal or smuggle control bytes into JSON and
+// SARIF output. It removes whole escape sequences, not just the ESC byte that
+// starts them: CSI (ESC [ ... final byte 0x40-0x7E), OSC, DCS, SOS, PM and APC
+// strings (ended by BEL, ESC \ or the C1 ST), other ESC sequences, and the C1
+// controls. Tab and line breaks (CR, LF, VT, FF, NEL, U+2028, U+2029) become
+// a space; other control characters are dropped. Valid UTF-8 text is left as is; invalid bytes become U+FFFD.
+// Bidi and zero-width characters survive here; visible escapes them.
 func cleanLine(s string) string {
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-			return -1
+	rs := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(rs); {
+		r := rs[i]
+		switch {
+		case r == 0x1b:
+			i = skipEscape(rs, i)
+		case r == 0x9b: // C1 CSI
+			i = skipCSI(rs, i+1)
+		case r == 0x90 || r == 0x98 || r == 0x9d || r == 0x9e || r == 0x9f: // C1 DCS, SOS, OSC, PM, APC
+			i = skipString(rs, i+1)
+		case r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' || r == 0x85 || r == 0x2028 || r == 0x2029:
+			b.WriteByte(' ')
+			i++
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+			i++
+		default:
+			b.WriteRune(r)
+			i++
 		}
-		return r
-	}, s))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// skipEscape returns the index after the escape sequence that starts at rs[i]
+// (an ESC). A lone or malformed ESC consumes only itself.
+func skipEscape(rs []rune, i int) int {
+	i++
+	if i >= len(rs) {
+		return i
+	}
+	switch c := rs[i]; {
+	case c == '[':
+		return skipCSI(rs, i+1)
+	case c == ']' || c == 'P' || c == 'X' || c == '^' || c == '_':
+		return skipString(rs, i+1)
+	case c >= 0x20 && c <= 0x2f: // intermediates, then one final byte (ESC ( B)
+		for i < len(rs) && rs[i] >= 0x20 && rs[i] <= 0x2f {
+			i++
+		}
+		if i < len(rs) && rs[i] >= 0x30 && rs[i] <= 0x7e {
+			i++
+		}
+		return i
+	case c >= 0x30 && c <= 0x7e: // two-character escape (ESC 7, ESC c)
+		return i + 1
+	}
+	return i // not a sequence: drop only the ESC
+}
+
+// skipCSI skips parameter bytes 0x30-0x3f, intermediates 0x20-0x2f and the
+// final byte 0x40-0x7e. A byte outside those ends the sequence unconsumed.
+func skipCSI(rs []rune, i int) int {
+	for i < len(rs) && rs[i] >= 0x30 && rs[i] <= 0x3f {
+		i++
+	}
+	for i < len(rs) && rs[i] >= 0x20 && rs[i] <= 0x2f {
+		i++
+	}
+	if i < len(rs) && rs[i] >= 0x40 && rs[i] <= 0x7e {
+		i++
+	}
+	return i
+}
+
+// skipString skips a control string up to and including its terminator (BEL,
+// ESC \ or C1 ST). Unterminated, it runs to the end of the line.
+func skipString(rs []rune, i int) int {
+	for i < len(rs) {
+		switch {
+		case rs[i] == 0x07 || rs[i] == 0x9c:
+			return i + 1
+		case rs[i] == 0x1b && i+1 < len(rs) && rs[i+1] == '\\':
+			return i + 2
+		}
+		i++
+	}
+	return i
+}
+
+// childLine formats one child stderr line for -v output, or returns "" if
+// nothing is left after cleaning. It escapes invisible characters the same way
+// the error tail does.
+func childLine(name, line string) string {
+	line = visible(cleanLine(line))
+	name = visible(cleanLine(name))
+	if line == "" {
+		return ""
+	}
+	return fmt.Sprintf("[%s] %s", name, line)
 }
 
 // quietLogger shows only errors from the stdio client. The gateway's INFO
@@ -123,8 +212,8 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 			OnStderr: func(line string) {
 				tail.add(line)
 				if childStderr != nil {
-					if line = cleanLine(line); line != "" {
-						fmt.Fprintf(childStderr, "[%s] %s\n", s.Name, line)
+					if out := childLine(s.Name, line); out != "" {
+						fmt.Fprintln(childStderr, out)
 					}
 				}
 			},
