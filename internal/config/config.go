@@ -268,6 +268,28 @@ type InspectionConfig struct {
 	// deliver a tools/list reply it must inspect (default 30s). A reply that
 	// is not complete by then is blocked.
 	ToolsListTimeout Duration `yaml:"tools_list_timeout"`
+	// ToolResults scans tools/call replies for hidden Unicode, injection and
+	// directive phrases, exfiltration instructions and encoded blobs:
+	// "off" (default), "warn" (audit-log findings, forward the reply) or
+	// "enforce" (replace a flagged or unreadable reply with a JSON-RPC
+	// error). A best-effort filter, not a guarantee.
+	ToolResults string `yaml:"tool_results"`
+	// MaxResultScanBytes is the largest tools/call reply, or SSE event, that
+	// is scanned (default 256 KiB, never above limits.max_response_bytes). A
+	// larger one is blocked in enforce mode and forwarded unscanned, with an
+	// audit note, in warn mode.
+	MaxResultScanBytes int64 `yaml:"max_result_scan_bytes"`
+}
+
+// DefaultMaxResultScanBytes is the default for inspection.max_result_scan_bytes.
+const DefaultMaxResultScanBytes = 256 << 10
+
+// EffectiveMaxResultScanBytes returns the scan cap, applying the default.
+func (i *InspectionConfig) EffectiveMaxResultScanBytes() int64 {
+	if i == nil || i.MaxResultScanBytes <= 0 {
+		return DefaultMaxResultScanBytes
+	}
+	return i.MaxResultScanBytes
 }
 
 // ServerConfig defines a backend MCP server.
@@ -1003,6 +1025,15 @@ func (c *Config) Validate() error {
 	if c.Inspection != nil {
 		if c.Inspection.ToolsListTimeout < 0 {
 			return fmt.Errorf("inspection.tools_list_timeout must not be negative")
+		}
+		switch c.Inspection.ToolResults {
+		case "", "off", "warn", "enforce":
+			// valid
+		default:
+			return fmt.Errorf("inspection.tool_results must be \"off\", \"warn\", or \"enforce\" (got %q)", c.Inspection.ToolResults)
+		}
+		if n := c.Inspection.MaxResultScanBytes; n < 0 || n > 1<<30 {
+			return fmt.Errorf("inspection.max_result_scan_bytes must be between 0 and 1 GiB (got %d); 0 means the default", n)
 		}
 		switch c.Inspection.ToolIntegrity {
 		case "", "off", "warn", "enforce":

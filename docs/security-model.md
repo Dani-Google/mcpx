@@ -4,7 +4,7 @@ mcpx is a security gateway, so it should say plainly what it defends, how, and w
 
 ## Design stance
 
-mcpx's defensible niche is **deterministic identity, integrity, and policy enforcement**: checks that are exact, fast, and not themselves bypassable by clever wording. It deliberately does **not** try to detect prompt injection in natural-language tool descriptions or tool output with regexes or an LLM, because those are bypassable and create a false sense of safety. The MCP security literature is clear that runtime-output injection "must be addressed at the agent system level," not by a content-matching proxy ([CyberArk](https://www.cyberark.com/resources/threat-research-blog/poison-everywhere-no-output-from-your-mcp-server-is-safe), [Invariant Labs](https://invariantlabs.ai/blog/mcp-github-vulnerability)).
+mcpx's defensible niche is **deterministic identity, integrity, and policy enforcement**: checks that are exact, fast, and not themselves bypassable by clever wording. It does **not** claim to detect prompt injection in natural-language tool descriptions or tool output, because regex and LLM filters are bypassable and create a false sense of safety. The one content check it offers, the opt-in [tool result scan](#tool-result-scan), is a best-effort filter for known patterns and says so. The MCP security literature is clear that runtime-output injection "must be addressed at the agent system level," not by a content-matching proxy ([CyberArk](https://www.cyberark.com/resources/threat-research-blog/poison-everywhere-no-output-from-your-mcp-server-is-safe), [Invariant Labs](https://invariantlabs.ai/blog/mcp-github-vulnerability)).
 
 This applies to the gateway. The separate `mcpx scan` command does match known attack patterns in tool definitions, but it only reports findings for a person to review, and it never blocks or rewrites traffic by itself. See [scanning](scanning.md).
 
@@ -20,7 +20,7 @@ This applies to the gateway. The separate `mcpx scan` command does match known a
 | **Unauthorized tool access** | Any client calling any tool | **Policy engine** (allow/deny/read-only) + **tools/list filtering** so the model never even sees denied tools | Strong |
 | **Resource exhaustion** | Hammering expensive tools; oversized request or reply bodies | Global + per-tool **rate limiting**; `limits:` caps on client request bodies (default 4 MiB, `413`) and backend replies | Good |
 | **Tool-description prompt injection** | Imperative instructions embedded in a description the model reads ([Invariant Labs](https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks)) | Pinning detects *changes*; least-privilege policy limits blast radius | Partial (see non-goals) |
-| **Advanced Tool Poisoning (ATPA) / runtime output injection** | Payload appears only in dynamic tool *output* or error strings ([CyberArk](https://www.cyberark.com/resources/threat-research-blog/poison-everywhere-no-output-from-your-mcp-server-is-safe)) | None | Out of scope |
+| **Advanced Tool Poisoning (ATPA) / runtime output injection** | Payload appears only in dynamic tool *output* or error strings ([CyberArk](https://www.cyberark.com/resources/threat-research-blog/poison-everywhere-no-output-from-your-mcp-server-is-safe)) | Optional **[tool result scan](#tool-result-scan)** (`inspection.tool_results`): hidden Unicode, known injection and directive phrases, exfiltration instructions, long encoded blobs | Partial, best effort: a paraphrase gets past it |
 | **Indirect prompt injection / lethal trifecta** | Untrusted data + sensitive data + an exfiltration channel in one agent session ([Simon Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)) | None (architectural; address with least-privilege scoping at the agent layer) | Out of scope |
 
 ## OAuth 2.1 resource-server conformance
@@ -37,10 +37,40 @@ The gateway is the resource server only. It does not broker the authorization-co
 
 mcpx does **not**:
 
-- Scan tool descriptions or tool **output** for prompt injection with regex/LLM heuristics. These are bypassable and miss runtime-output attacks (ATPA). The right mitigations are least-privilege scoping and breaking the lethal trifecta at the agent layer: not gateway content matching.
+- Guarantee that tool output is free of prompt injection. The optional [tool result scan](#tool-result-scan) matches known patterns only, with no LLM, so wording it does not know passes. Treat it as one cheap layer; the right mitigations are least-privilege scoping and breaking the lethal trifecta at the agent layer.
+- Scan tool descriptions at runtime. Pinning detects changes to them, and `mcpx scan` reviews them offline.
 - Detect a *first-seen* poisoned tool. Integrity pinning detects **changes** from a baseline; if a tool is malicious on first sighting, pinning will faithfully pin the malicious schema. The gateway's baseline is in memory and is lost on restart, so "first sighting" also means the first `tools/list` after each restart. `mcpx scan --baseline` keeps a baseline in a file. Pair pinning with explicit allow-lists for tools you trust.
 - Prove a server safe. `mcpx scan` is a separate review aid for humans. It flags suspicious tool definitions with fixed rules, so a clean scan is not proof that a server is safe.
 - Sandbox or isolate the backend MCP servers (cf. Docker MCP Gateway's container isolation). mcpx is a network gateway, not a runtime.
+
+## Tool result scan
+
+A `tools/call` result is text the model reads, which makes it the usual path for indirect prompt injection (a web page, ticket or file that carries hidden Unicode or instructions). With `inspection.tool_results` on, the gateway scans every `tools/call` reply on every transport (HTTP, SSE, stdio, OpenAPI):
+
+| Mode | Effect |
+|---|---|
+| `off` (default) | Replies pass untouched. |
+| `warn` | A flagged reply is forwarded unchanged. The audit entry gets `findings` (the rule ids) and a `reason` that names each rule and where in the reply it fired, never the matched text. |
+| `enforce` | A flagged reply, or one the gateway cannot read, is replaced by a JSON-RPC error with the request's id (`502` for a `2xx` reply, the backend's status otherwise) and an audit entry with `allowed: false`. |
+
+**What it scans.** Every string in the `result` (or `error`) object: `content[].text`, `structuredContent` (any JSON value), embedded `resource` text, `resource_link` names and descriptions, and the `message` of an `input_required` result. Long object keys are scanned too. Base64 media (image and audio `data`, binary resource `blob`) is skipped, but only when the value really is base64, so the key name cannot hide text.
+
+**Which rules.** The [scan rules](scan-rules.md) that apply to text a tool returns: `MCPX001` hidden Unicode (tag characters, bidirectional overrides, zero-width characters; up to 8 joiners U+200C and U+200D are tolerated, because emoji sequences and some scripts use them), `MCPX002` prompt injection, `MCPX004` exfiltration instructions, `MCPX007` directive language and `MCPX008` long encoded blobs. Rules about tool definitions (`MCPX003`, `005`, `006`, `009` to `012`) do not apply: a file listing may name `~/.ssh`, and a result cannot shadow a tool.
+
+**Limits, stated plainly.**
+
+- It is a best-effort filter. It catches hidden Unicode, the phrases in the rules above, and long encoded blobs. It does not catch a paraphrase, another language, a homoglyph spelling, or an instruction split over several results. A clean result is not a safe result.
+- Only replies to `tools/call` are scanned, and only the `result` or `error` of a JSON-RPC response. Server notifications (such as `notifications/message`), server-to-client requests (sampling, elicitation), the standalone GET stream, resumed streams and `tasks/result` are not scanned yet. A `blob` with a text, JSON or XML `mimeType` is not decoded; only a long one is flagged, as an encoded blob.
+- Matching is on text with white space collapsed, invisible characters removed and text hidden in tag characters decoded, so spacing and zero-width tricks do not hide a phrase.
+- Expect false positives in `enforce`: a page that quotes an injection example, or a result with a long base64 string, is flagged. Run `warn` first and read the audit log.
+
+**Size cap and what happens when it is hit.** `inspection.max_result_scan_bytes` (default 256 KiB, never above `limits.max_response_bytes`) is the largest reply, or the largest single SSE event, that is scanned. A larger one is blocked in `enforce` mode (fail closed) and forwarded unscanned in `warn` mode, with the audit `reason` saying so. A reply the gateway cannot parse as exactly one JSON-RPC response (a batch, trailing data, duplicate or case-variant keys, invalid UTF-8, a `Content-Encoding`) gets the same treatment. An HTTP error whose body is not JSON-RPC is scanned as plain text.
+
+**Streaming.** An SSE reply is scanned event by event as it arrives, so progress events are not held back. In `enforce` mode an event with findings is replaced by an error event carrying the request id, and the stream goes on. Events that are not responses (notifications, comments, priming events) pass.
+
+**Cost.** On a clean 1 MiB result the scan takes about 35 ms; on text full of the words the rules look for (`system`, `user`, `must`, `http`) about 0.75 s. That is why the default cap is 256 KiB. JSON replies are read whole into memory up to the cap before they are forwarded. Measured with `go test ./internal/scan -bench AnalyzeResult` (Intel Core Ultra 7 155H).
+
+**Response cache.** A reply is scanned before it is cached, so a blocked reply is never stored. A cache hit is served as it was stored and is not scanned again.
 
 ## Hardening checklist
 

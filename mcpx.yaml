@@ -133,6 +133,18 @@ inspection:
   # Max wait for a tools/list reply the gateway must inspect, counted from
   # when the response headers arrive (default 30s; 0 or unset = 30s).
   # tools_list_timeout: 30s
+  # Scan tools/call replies (JSON and SSE, stdio too) for hidden Unicode,
+  # injection and directive phrases, exfiltration instructions and long
+  # encoded blobs, using scan rules MCPX001, 002, 004, 007 and 008.
+  #   off     - default; replies pass untouched
+  #   warn    - audit-log the rule ids (field "findings"), forward the reply
+  #   enforce - replace a flagged or unreadable reply with a JSON-RPC error
+  # A best-effort filter, not a guarantee: see docs/security-model.md.
+  # tool_results: warn
+  # Largest reply (or SSE event) that is scanned; default 256 KiB, never above
+  # limits.max_response_bytes. A bigger one is blocked in enforce mode and
+  # forwarded unscanned, with an audit note, in warn mode.
+  # max_result_scan_bytes: 262144
 
 # Circuit breaker: fail fast (503) per backend after repeated failures
 # instead of queueing requests against a dead upstream. Settings are read

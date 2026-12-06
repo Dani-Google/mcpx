@@ -51,6 +51,8 @@ inspection:
   tool_integrity: enforce   # off | warn | enforce - pin tool schemas, block mutation
   filter_tools_list: true   # hide policy-denied tools from tools/list responses
   tools_list_timeout: 30s   # max wait for a tools/list reply once headers arrive (default 30s; 0 or unset = 30s)
+  tool_results: warn        # off | warn | enforce - scan tools/call replies for hidden text and injection phrases
+  max_result_scan_bytes: 262144   # largest tools/call reply (or SSE event) that is scanned (default 256 KiB)
 
 limits:                            # size caps; every field optional, values shown are the defaults
   max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)

@@ -30,6 +30,9 @@ type Entry struct {
 	Cache      string    `json:"cache,omitempty"` // response cache outcome: "hit" or "miss"
 	DurationMs int64     `json:"duration_ms,omitempty"`
 	StatusCode int       `json:"status_code,omitempty"`
+	// Findings are the scan rule ids tool result inspection found in a
+	// tools/call reply (inspection.tool_results), e.g. ["MCPX002"].
+	Findings []string `json:"findings,omitempty"`
 }
 
 func New(cfg config.AuditConfig) (*Logger, error) {
@@ -83,6 +86,9 @@ func (l *Logger) Log(entry Entry) {
 	}
 	if entry.Cache != "" {
 		a = append(a, "cache", entry.Cache)
+	}
+	if len(entry.Findings) > 0 {
+		a = append(a, "findings", entry.Findings)
 	}
 	if entry.StatusCode != 0 {
 		a = append(a, "status_code", entry.StatusCode)

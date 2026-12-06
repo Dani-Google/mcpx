@@ -18,7 +18,7 @@ Anything the gateway cannot inspect fails closed:
 
 - a `Content-Encoding` other than `identity`
 - a status other than `200`
-- a body over 16 MiB, or one that is not complete within `inspection.tools_list_timeout` after the response headers arrive (default `30s`; `0` or unset means `30s`; a negative value is rejected)
+- a body over 16 MiB, or one that is not complete within `inspection.tools_list_timeout` (which also bounds reading a `tools/call` reply when `inspection.tool_results` is on) after the response headers arrive (default `30s`; `0` or unset means `30s`; a negative value is rejected)
 - a body that is not exactly one JSON-RPC response: a batch, trailing data, a missing `result`, `tools` that is not an array, invalid UTF-8, or duplicate or case-variant keys
 - a JSON reply whose id does not match the request
 - a server-to-client request inside a `tools/list` stream (blocked at once)

@@ -8,6 +8,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `inspection.tool_results: off|warn|enforce` scans `tools/call` replies for
+  hidden Unicode (MCPX001), injection phrases (MCPX002), exfiltration
+  instructions (MCPX004), directive language (MCPX007) and long encoded blobs
+  (MCPX008), in `content[].text`, `structuredContent`, embedded resource text,
+  `resource_link` text, `input_required` messages and JSON-RPC errors. It
+  works on HTTP, SSE (event by event, so progress events still stream), stdio
+  and OpenAPI backends. `warn` forwards the reply and audit-logs the rule ids
+  in a new `findings` field; `enforce` replaces a flagged or unreadable reply
+  with a JSON-RPC error. `inspection.max_result_scan_bytes` (default 256 KiB)
+  caps what is scanned: a larger reply is blocked in `enforce` and forwarded
+  unscanned in `warn`. It is a best-effort filter, not a guarantee; see the
+  new "Tool result scan" section in `docs/security-model.md`, which replaces
+  the old "out of scope" wording. `examples/poisoned-mcp` has a
+  `-poison-results` flag for trying it (#93).
+
 - Stdio servers: `inherit_env: false` starts the child with only `PATH`,
   `HOME` (and the few variables Windows needs), the names in the new
   `env_allow` list, and the server's `env`, instead of the gateway's whole
@@ -58,6 +73,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Stdio backends: the audit entry for a successful call said `allowed: false`.
+  It now says `allowed: true` (found while adding tool result inspection).
 - Config validation now rejects `Proxy-Authorization` and
   `Proxy-Authenticate` in `servers[].headers`. These are hop-by-hop
   headers: http and sse backends dropped them silently, and openapi

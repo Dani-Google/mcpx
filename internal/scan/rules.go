@@ -106,6 +106,13 @@ type textField struct {
 // key, so payloads hidden in parameter names, enums, defaults, or nested
 // schema descriptions are inspected too — not just the top-level description.
 func collectText(raw json.RawMessage) []textField {
+	return collectTextSkip(raw, nil)
+}
+
+// collectTextSkip is collectText with a hook: skip reports whether the value
+// of key k in object m is left out of the walk. Tool-result scanning uses it
+// to leave base64 media payloads alone.
+func collectTextSkip(raw json.RawMessage, skip func(m map[string]any, k string) bool) []textField {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return []textField{{loc: "(raw)", text: string(raw)}}
@@ -137,6 +144,9 @@ func collectText(raw json.RawMessage) []textField {
 					if len(k) > 24 || hasInvisible(k) {
 						out = append(out, textField{loc: p + " (key)", text: k})
 					}
+				}
+				if skip != nil && skip(t, k) {
+					continue
 				}
 				walk(p, t[k])
 			}
@@ -239,7 +249,7 @@ func AnalyzeInstructions(server, instructions string) []Finding {
 
 func analyzeText(server, tool string, f textField) []Finding {
 	var out []Finding
-	if hidden, kinds := invisibleReport(f.text); kinds != "" {
+	if hidden, kinds := invisibleReportMode(f.text, false); kinds != "" {
 		msg := "Invisible characters (" + kinds + ")"
 		ev := ""
 		if hidden != "" {
@@ -254,7 +264,7 @@ func analyzeText(server, tool string, f textField) []Finding {
 	// "ig\u200Bnore previous instructions" is still caught. Text smuggled
 	// in tag characters is decoded and appended: it is the real payload.
 	text := stripInvisible(f.text)
-	if hidden, _ := invisibleReport(f.text); hidden != "" {
+	if hidden, _ := invisibleReportMode(f.text, false); hidden != "" {
 		text += "\n" + hidden
 	}
 	for _, group := range []struct {
@@ -406,10 +416,19 @@ func stripInvisible(s string) string {
 	}, s)
 }
 
-// invisibleReport returns any ASCII text smuggled as Unicode tag characters
-// (each U+E00xx maps to ASCII xx) and a list of the invisible kinds found.
-func invisibleReport(s string) (hidden, kinds string) {
+// maxJoinersInResult is how many U+200C/U+200D a returned text may hold before
+// they count as hidden. Emoji sequences, Indic scripts and Persian use them in
+// ordinary text, so a few are normal; a run of dozens is a binary-encoded
+// payload.
+const maxJoinersInResult = 8
+
+// invisibleReportMode returns any ASCII text smuggled as Unicode tag
+// characters (each U+E00xx maps to ASCII xx) and a list of the invisible kinds
+// found. With result set, up to maxJoinersInResult joiners (U+200C, U+200D)
+// are tolerated; every other invisible kind is still reported.
+func invisibleReportMode(s string, result bool) (hidden, kinds string) {
 	var tags, bidi, zw bool
+	joiners := 0
 	var h strings.Builder
 	for _, r := range s {
 		switch {
@@ -420,6 +439,10 @@ func invisibleReport(s string) (hidden, kinds string) {
 			}
 		case isBidi(r):
 			bidi = true
+		case result && (r == 0x200C || r == 0x200D):
+			if joiners++; joiners > maxJoinersInResult {
+				zw = true
+			}
 		case isZeroWidth(r):
 			// A lone BOM at the very start is an encoding artefact, not an attack.
 			if r == 0xFEFF && strings.IndexRune(s, r) == 0 && strings.Count(s, "\uFEFF") == 1 {

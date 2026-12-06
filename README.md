@@ -298,6 +298,7 @@ audit:
 inspection:
   tool_integrity: enforce            # off | warn | enforce
   filter_tools_list: true
+  tool_results: warn                 # off | warn | enforce: scan tools/call replies for hidden text and injection phrases
 ```
 
 `${env:NAME}` reads an environment variable, and mcpx refuses to start if it is unset, so export `MCPX_TOKEN` and `GITHUB_TOKEN` first. The full example, every setting and the `-c`, `-watch` and `SIGHUP` options are in [Configuration](docs/configuration.md). The repository's [`mcpx.yaml`](mcpx.yaml) is a commented reference, and [`examples/`](examples/) has more configs.
