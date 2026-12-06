@@ -53,6 +53,10 @@ func stdioHelperMain() {
 					{"name": "delete_file", "description": "delete", "inputSchema": map[string]any{"type": "object"}},
 				},
 			}})
+		case "test/big":
+			var n int
+			json.Unmarshal(msg.Params, &n)
+			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": strings.Repeat("x", n)})
 		case "tools/call":
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"called": json.RawMessage(msg.Params)}})
 		default:

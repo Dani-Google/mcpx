@@ -97,6 +97,15 @@ audit:
   output: stdout      # "stdout", "file", or "json"
   # path: /var/log/mcpx/audit.log  # required when output is "file"
 
+# Size caps on what a backend may send back. Every field is optional; the
+# values shown are the defaults. 0 or unset = default, negative or above
+# 1073741824 is a config error; there is no "unlimited".
+# limits:
+#   max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)
+#   max_tools_per_server: 10000      # tools in one tools/list reply (needs inspection on)
+#   max_response_bytes: 67108864     # any other non-streaming reply (64 MiB)
+#   max_sse_event_bytes: 16777216    # one server-sent event (16 MiB)
+
 # Rate limiting
 rate_limit:
   enabled: true

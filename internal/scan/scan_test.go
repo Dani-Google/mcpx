@@ -434,3 +434,71 @@ func TestWriteFileAtomicKeepsOSWriteFileSemantics(t *testing.T) {
 		t.Errorf("read-only dir: contents = %q", got)
 	}
 }
+
+func TestFetchHTTPLimits(t *testing.T) {
+	srv := fakeHTTPServer(t, false, "")
+	defer srv.Close()
+	s := Server{Name: "web", Transport: "http", URL: srv.URL}
+
+	// The fake server lists 2 tools over 2 pages.
+	lim := config.DefaultLimits()
+	lim.MaxToolsPerServer = 2
+	if inv, err := FetchWithLimits(context.Background(), s, 5*time.Second, "test", lim); err != nil || len(inv.Tools) != 2 {
+		t.Fatalf("at the limit: inv %v err %v", inv, err)
+	}
+	lim.MaxToolsPerServer = 1
+	_, err := FetchWithLimits(context.Background(), s, 5*time.Second, "test", lim)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_tools_per_server") {
+		t.Fatalf("tool count: err = %v", err)
+	}
+
+	lim = config.DefaultLimits()
+	lim.MaxToolsListBytes = 50
+	_, err = FetchWithLimits(context.Background(), s, 5*time.Second, "test", lim)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_tools_list_bytes") {
+		t.Fatalf("tools/list bytes: err = %v", err)
+	}
+
+	lim = config.DefaultLimits()
+	lim.MaxResponseBytes = 20
+	_, err = FetchWithLimits(context.Background(), s, 5*time.Second, "test", lim)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_response_bytes") {
+		t.Fatalf("response bytes: err = %v", err)
+	}
+}
+
+func TestFetchSSEEventLimit(t *testing.T) {
+	srv := fakeHTTPServer(t, true, "")
+	defer srv.Close()
+	lim := config.DefaultLimits()
+	lim.MaxSSEEventBytes = 40
+	_, err := FetchWithLimits(context.Background(), Server{Name: "web", Transport: "http", URL: srv.URL}, 5*time.Second, "test", lim)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_sse_event_bytes") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFetchStdioToolCountLimit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{"two": helperServer(t, "", tool("a", "A."), tool("b", "B."))})
+	lim := config.DefaultLimits()
+	lim.MaxToolsPerServer = 1
+	rep, err := Run(context.Background(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test", Limits: lim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Servers) != 1 || !strings.Contains(rep.Servers[0].Error, "limits.max_tools_per_server") {
+		t.Fatalf("servers = %+v", rep.Servers)
+	}
+}
+
+func TestReadSSEResponseReportsTotalLimit(t *testing.T) {
+	stream := strings.Repeat("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n", 100)
+	_, err := readSSEResponse(strings.NewReader(stream), 1, 500, 1000)
+	if err == nil || !strings.Contains(err.Error(), "limits.max_response_bytes") && !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("err = %v, want a limit error", err)
+	}
+	if strings.Contains(err.Error(), "ended without") {
+		t.Errorf("err = %v, reported as a plain end of stream", err)
+	}
+}

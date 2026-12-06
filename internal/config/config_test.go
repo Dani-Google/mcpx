@@ -683,3 +683,37 @@ func loadFromStringErr(yaml string) (*Config, error) {
 	}
 	return Load(path)
 }
+
+func TestLimitsDefaultsAndOverrides(t *testing.T) {
+	base := "servers:\n  - name: t\n    url: http://localhost:1\n"
+	cfg := loadFromString(t, base)
+	if got := cfg.EffectiveLimits(); got != DefaultLimits() {
+		t.Errorf("no limits block: got %+v, want defaults", got)
+	}
+	cfg = loadFromString(t, base+"limits:\n  max_tools_per_server: 5\n  max_sse_event_bytes: 2048\n")
+	got := cfg.EffectiveLimits()
+	want := DefaultLimits()
+	want.MaxToolsPerServer, want.MaxSSEEventBytes = 5, 2048
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestLimitsValidation(t *testing.T) {
+	base := "servers:\n  - name: t\n    url: http://localhost:1\nlimits:\n"
+	for _, tc := range []struct{ name, body, want string }{
+		{"negative list bytes", "  max_tools_list_bytes: -1\n", "limits.max_tools_list_bytes must not be negative"},
+		{"negative tools", "  max_tools_per_server: -5\n", "limits.max_tools_per_server must not be negative"},
+		{"negative response", "  max_response_bytes: -1\n", "limits.max_response_bytes must not be negative"},
+		{"negative sse", "  max_sse_event_bytes: -1\n", "limits.max_sse_event_bytes must not be negative"},
+		{"too large", "  max_response_bytes: 9999999999999\n", "limits.max_response_bytes must be at most"},
+		{"not a number", "  max_response_bytes: lots\n", "cannot unmarshal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadFromStringErr(base + tc.body)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want containing %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -17,6 +17,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after this also carry an SPDX SBOM per archive, a keyless cosign
   signature on `checksums.txt` and a build provenance attestation.
 
+### Added
+
+- A `limits:` block in `mcpx.yaml` caps what a backend can send:
+  `max_tools_list_bytes` (16 MiB), `max_tools_per_server` (10000),
+  `max_response_bytes` (64 MiB) and `max_sse_event_bytes` (16 MiB). Applied to
+  HTTP and stdio backends and to `mcpx scan`. A breach returns a JSON-RPC
+  error naming the limit (or cuts the connection when the reply is already
+  streaming) and writes an audit entry, and counts as a failure for the
+  circuit breaker. Negative values and values above 1 GiB are config errors.
+  `max_tools_per_server` only applies when inspection is on (a warning is
+  logged at startup otherwise). `mcpx scan` uses the defaults; they cannot be
+  configured for it.
+
+### Changed
+
+- Replies from HTTP backends are now capped at 64 MiB (`limits.max_response_bytes`)
+  and tools/list replies at 16 MiB even when inspection is off; before, only
+  inspected `tools/list` replies had a cap. Sizes count decoded bytes: the
+  client's `Accept-Encoding` is no longer forwarded to HTTP backends (the
+  gateway negotiates gzip itself), and a reply with an unrequested
+  `Content-Encoding` is refused. The stdio line cap is now
+  max(`max_response_bytes`, `max_tools_list_bytes`), 64 MiB by default (it was
+  16 MiB).
+
+### Fixed
+
+- A stdio backend that sent a line over the size limit was left running with
+  its stream unread, so waiting calls hung until their timeout. The backend
+  is now stopped and the calls fail at once.
+
 ### Security
 
 - With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`

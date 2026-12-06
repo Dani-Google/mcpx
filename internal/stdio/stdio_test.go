@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -60,6 +61,12 @@ func helperMain() {
 			json.Unmarshal(msg.Params, &ms)
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 			reply("slept")
+		case "test/hang":
+			// never replies
+		case "test/big":
+			var n int
+			json.Unmarshal(msg.Params, &n)
+			reply(strings.Repeat("x", n))
 		case "echo":
 			reply(json.RawMessage(msg.Params))
 		case "tools/list":
@@ -249,5 +256,105 @@ func TestManagerPrune(t *testing.T) {
 	}
 	if _, ok := m.clients["keep"]; !ok {
 		t.Error("active client was pruned")
+	}
+}
+
+func TestOversizedReplyFailsCallAndKillsChild(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+
+	start := time.Now()
+	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/big","params":100000}`))
+	if err == nil || !strings.Contains(err.Error(), "limit") {
+		t.Fatalf("err = %v, want a size-limit error", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %s: the call waited for a timeout instead of failing at once", d)
+	}
+
+	// The child was killed; the next call respawns it and works.
+	time.Sleep(respawnBackoff + 100*time.Millisecond)
+	m := call(t, c, `{"jsonrpc":"2.0","id":3,"method":"echo","params":"ok"}`)
+	if string(m["result"]) != `"ok"` {
+		t.Errorf("after respawn: %s", m["result"])
+	}
+}
+
+func TestReplyUnderLimitPasses(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	m := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/big","params":1000}`)
+	if len(m["result"]) != 1002 {
+		t.Errorf("result length = %d", len(m["result"]))
+	}
+}
+
+// With two calls in flight, the line over the limit cannot be matched to one
+// of them: neither is blamed with ErrReplyTooLarge, both fail at once.
+func TestOversizedReplyWithConcurrentCalls(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	cfg.LimitName = "limits.max_response_bytes"
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+
+	errs := make(chan error, 2)
+	go func() {
+		_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":10,"method":"test/hang"}`))
+		errs <- err
+	}()
+	// Wait until the hanging call is pending.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c.pmu.Lock()
+		n := len(c.pending)
+		c.pmu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("hanging call never became pending")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	go func() {
+		_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":11,"method":"test/big","params":100000}`))
+		errs <- err
+	}()
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-errs:
+			if err == nil {
+				t.Fatal("call succeeded")
+			}
+			if errors.Is(err, ErrReplyTooLarge) {
+				t.Errorf("call blamed with ErrReplyTooLarge although the line could not be matched to it: %v", err)
+			}
+			if !strings.Contains(err.Error(), "limits.max_response_bytes") {
+				t.Errorf("error does not name the limit: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("call still waiting")
+		}
+	}
+}
+
+func TestOversizedReplyNamesLimit(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.MaxLineBytes = 4096
+	cfg.LimitName = "limits.max_tools_list_bytes"
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/big","params":100000}`))
+	if !errors.Is(err, ErrReplyTooLarge) || !strings.Contains(err.Error(), "limits.max_tools_list_bytes") {
+		t.Fatalf("err = %v", err)
 	}
 }

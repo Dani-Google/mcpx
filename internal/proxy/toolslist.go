@@ -20,10 +20,6 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 )
 
-// maxToolsListBytes caps how much of a tools/list reply is buffered for
-// inspection; larger replies are blocked.
-const maxToolsListBytes = 16 << 20
-
 // defaultToolsListTimeout bounds reading a tools/list reply under inspection
 // (inspection.tools_list_timeout overrides it).
 const defaultToolsListTimeout = 30 * time.Second
@@ -75,7 +71,7 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 		// A well-formed JSON-RPC error carries no tools, so it passes with the
 		// backend's status and headers (401 challenge, 404 session expiry).
 		if enc := unsupportedEncoding(resp.Header); enc == "" {
-			if body, err := readCapped(resp.Body); err == nil {
+			if body, err := readCapped(resp.Body, g.limits.MaxToolsListBytes); err == nil {
 				if out, ok := errorOnlyReply(body); ok {
 					setJSONBody(resp, out)
 					return nil
@@ -93,12 +89,12 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 	var body []byte
 	var err error
 	if isEventStream(resp.Header.Get("Content-Type")) {
-		body, err = selectSSEResponse(resp.Body, info.id)
+		body, err = selectSSEResponse(resp.Body, info.id, g.limits.MaxToolsListBytes, g.limits.MaxSSEEventBytes)
 		if err != nil {
 			return blockErr(err)
 		}
 	} else {
-		body, err = readCapped(resp.Body)
+		body, err = readCapped(resp.Body, g.limits.MaxToolsListBytes)
 		if err != nil {
 			return blockErr(err)
 		}
@@ -112,7 +108,9 @@ func (g *Gateway) inspectToolsListResponse(resp *http.Response, info *reqInfo) e
 	return nil
 }
 
-var errTooLarge = errors.New("reply larger than the inspection limit")
+var errEventTooLarge = errors.New("event larger than limits.max_sse_event_bytes")
+
+var errTooLarge = errors.New("reply larger than limits.max_tools_list_bytes")
 
 // readError marks a failure of the underlying read (as opposed to a problem
 // with the content), such as the body being closed by the deadline.
@@ -121,13 +119,13 @@ type readError struct{ err error }
 func (e *readError) Error() string { return "reading the tools/list reply failed: " + e.err.Error() }
 func (e *readError) Unwrap() error { return e.err }
 
-// readCapped reads a reply body of at most maxToolsListBytes.
-func readCapped(r io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(r, maxToolsListBytes+1))
+// readCapped reads a reply body of at most limit bytes.
+func readCapped(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, &readError{err}
 	}
-	if len(body) > maxToolsListBytes {
+	if int64(len(body)) > limit {
 		return nil, errTooLarge
 	}
 	return body, nil
@@ -183,6 +181,14 @@ var bodyHeaders = []string{
 // Backend headers other than those describing the old body are kept either
 // way (Mcp-Session-Id and the like).
 func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason string) error {
+	return blockReply(resp, info,
+		"tools/list blocked, reply cannot be inspected: "+reason,
+		"tools/list reply could not be inspected and was blocked: "+reason)
+}
+
+// blockReply replaces a backend reply with a JSON-RPC error. auditReason is
+// recorded in the audit entry, clientMsg goes to the client.
+func blockReply(resp *http.Response, info *reqInfo, auditReason, clientMsg string) error {
 	if resp.Body != nil {
 		resp.Body.Close()
 	}
@@ -190,10 +196,9 @@ func (g *Gateway) blockToolsList(resp *http.Response, info *reqInfo, reason stri
 	if status >= 200 && status < 300 {
 		status = http.StatusBadGateway
 	}
-	info.blockReason = "tools/list blocked, reply cannot be inspected: " + reason
+	info.blockReason = auditReason
 
-	body, err := json.Marshal(mcp.NewRawErrorResponse(info.id, -32000,
-		"tools/list reply could not be inspected and was blocked: "+reason))
+	body, err := json.Marshal(mcp.NewRawErrorResponse(info.id, -32000, clientMsg))
 	if err != nil {
 		return err
 	}
@@ -277,23 +282,28 @@ func (l *sseLines) line(sb []byte) string {
 // Notifications and server-to-client requests are skipped. It is an error if
 // the stream ends or exceeds the size cap first, is malformed, or contains an
 // event that is not a single JSON-RPC message.
-func selectSSEResponse(r io.Reader, id json.RawMessage) ([]byte, error) {
+func selectSSEResponse(r io.Reader, id json.RawMessage, limit, eventLimit int64) ([]byte, error) {
 	if len(bytes.TrimSpace(id)) == 0 {
 		return nil, errors.New("request has no id to match a response against")
 	}
 	// The reader is capped a little past the limit so a runaway stream ends;
 	// the limit itself is enforced on the bytes the parser consumed.
-	lines := &sseLines{br: bufio.NewReader(io.LimitReader(r, maxToolsListBytes+16<<10))}
+	lines := &sseLines{br: bufio.NewReader(io.LimitReader(r, limit+16<<10))}
 	var (
 		data     []string
 		hasData  bool
 		evType   string
 		hasEvent bool
+		// eventStart is where the current event began in the stream.
+		eventStart int
 	)
 	for {
 		line, err := lines.next()
-		if lines.consumed > maxToolsListBytes {
+		if int64(lines.consumed) > limit {
 			return nil, errTooLarge
+		}
+		if int64(lines.consumed-eventStart) > eventLimit {
+			return nil, errEventTooLarge
 		}
 		if err == io.EOF {
 			if hasData || hasEvent {
@@ -318,6 +328,7 @@ func selectSSEResponse(r io.Reader, id json.RawMessage) ([]byte, error) {
 				}
 			}
 			data, hasData, evType, hasEvent = nil, false, "", false
+			eventStart = lines.consumed
 			continue
 		}
 		if line[0] == ':' {
@@ -489,6 +500,9 @@ func errorOnlyReply(body []byte) ([]byte, bool) {
 // re-encoded from the parsed values, so that nothing the gateway did not see
 // reaches the client.
 func (g *Gateway) processToolsList(server, client string, body []byte, wantID json.RawMessage) ([]byte, error) {
+	if int64(len(body)) > g.limits.MaxToolsListBytes {
+		return nil, errTooLarge
+	}
 	rep, err := parseReply(body)
 	if err != nil {
 		return nil, err
@@ -527,6 +541,9 @@ func (g *Gateway) processToolsList(server, client string, body []byte, wantID js
 	var tools []json.RawMessage
 	if err := json.Unmarshal(rawTools, &tools); err != nil {
 		return nil, errors.New("result tools is not an array")
+	}
+	if int64(len(tools)) > g.limits.MaxToolsPerServer {
+		return nil, fmt.Errorf("reply lists %d tools, more than limits.max_tools_per_server (%d)", len(tools), g.limits.MaxToolsPerServer)
 	}
 	for _, raw := range tools {
 		if t := bytes.TrimSpace(raw); len(t) == 0 || t[0] != '{' {

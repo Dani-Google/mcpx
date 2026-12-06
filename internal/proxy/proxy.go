@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,6 +47,7 @@ type Gateway struct {
 	rules    cacheRules       // per-server, per-tool cache TTLs (empty when caching is off)
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
+	limits   config.Limits    // size caps on backend replies
 	mux      *http.ServeMux
 
 	inspectTimeout time.Duration // read deadline for a tools/list reply under inspection
@@ -97,6 +99,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		mux:      http.NewServeMux(),
 	}
 	g.inspectTimeout = defaultToolsListTimeout
+	g.limits = cfg.EffectiveLimits()
 	if cfg.Inspection != nil {
 		g.filter = cfg.Inspection.FilterToolsList
 		if d := time.Duration(cfg.Inspection.ToolsListTimeout); d > 0 {
@@ -107,6 +110,9 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		g.rules = buildCacheRules(cfg.Servers, cs.DefaultTTL())
 	}
 	g.inspect = g.filter || (ts != nil && ts.Enabled())
+	if cfg.Limits != nil && cfg.Limits.MaxToolsPerServer > 0 && !g.inspect {
+		slog.Warn("limits.max_tools_per_server is set but not enforced: it needs inspection.tool_integrity or inspection.filter_tools_list, because the gateway only parses tools/list replies then")
+	}
 
 	for _, sc := range cfg.Servers {
 		switch sc.Transport {
@@ -168,6 +174,11 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					req.Header.Set(k, v)
 				}
 				tracing.InjectHeaders(req.Context(), req.Header)
+				if !g.inspect {
+					// Let Go's transport negotiate gzip and decode it, so
+					// the size limits count decoded bytes (limitResponse).
+					req.Header.Del("Accept-Encoding")
+				}
 				if g.inspect {
 					// Explicit identity: with the header unset, Go's transport
 					// asks for gzip and decodes it with no size limit.
@@ -177,17 +188,20 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					}
 				}
 			}
-			// ModifyResponse also feeds the circuit breaker (5xx = failure),
-			// so it is installed whenever inspection or breaking is on.
-			if g.inspect || g.breakers.Enabled() {
-				p.ModifyResponse = g.modifyResponse
-			}
+			// ModifyResponse feeds the circuit breaker (5xx = failure),
+			// inspects tools/list and applies the size limits.
+			p.ModifyResponse = g.modifyResponse
 			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
 			}
-			client := sm.Ensure(sc.Name, stdio.FromServerConfig(sc))
+			scfg := stdio.FromServerConfig(sc)
+			scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxResponseBytes), "limits.max_response_bytes"
+			if g.limits.MaxToolsListBytes > g.limits.MaxResponseBytes {
+				scfg.MaxLineBytes, scfg.LimitName = int(g.limits.MaxToolsListBytes), "limits.max_tools_list_bytes"
+			}
+			client := sm.Ensure(sc.Name, scfg)
 			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: "stdio:" + sc.Command, Stdio: client, Config: sc}
 		}
 	}
@@ -373,16 +387,13 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.serveStdio(w, r, b, mreq, body, entry, start, cop)
 		return
 	}
-	var info *reqInfo
 	// Thread routing details to ModifyResponse: tools/list inspection needs
 	// server/method/client, the circuit breaker needs the server name.
-	if g.inspect || g.breakers.Enabled() {
-		info = &reqInfo{server: sn, client: client}
-		if mreq != nil {
-			info.method, info.id = mreq.Method, mcp.RawID(body)
-		}
-		r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
+	info := &reqInfo{server: sn, client: client}
+	if mreq != nil {
+		info.method, info.id = mreq.Method, mcp.RawID(body)
 	}
+	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	entry.Allowed = true
 	r.URL.Path = "/"
 	if len(parts) > 1 {
@@ -407,6 +418,23 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(CacheHeader, "miss")
 	}
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+	// Write the audit entry even when the proxy aborts the request because a
+	// reply grew past a limit mid-stream (ReverseProxy panics with
+	// http.ErrAbortHandler to cut the client connection).
+	defer func() {
+		rec := recover()
+		proxySpan.End()
+		entry.DurationMs = time.Since(start).Milliseconds()
+		entry.StatusCode = sw.status
+		if info.blockReason != "" {
+			entry.Allowed = false
+			entry.Reason = info.blockReason
+		}
+		g.audit.Log(entry)
+		if rec != nil {
+			panic(rec)
+		}
+	}()
 	if cop != nil && cop.lead {
 		cw := newCaptureWriter(sw, g.cache.MaxBodyBytes())
 		b.Proxy.ServeHTTP(cw, r)
@@ -415,14 +443,6 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
 	}
-	proxySpan.End()
-	entry.DurationMs = time.Since(start).Milliseconds()
-	entry.StatusCode = sw.status
-	if info != nil && info.blockReason != "" {
-		entry.Allowed = false
-		entry.Reason = info.blockReason
-	}
-	g.audit.Log(entry)
 }
 
 // jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
@@ -631,9 +651,26 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 	respBody, err := b.Stdio.Call(r.Context(), body)
 	proxySpan.End()
 	if err != nil {
+		if errors.Is(err, stdio.ErrReplyTooLarge) {
+			entry.Allowed = false
+			entry.Reason = err.Error()
+		}
 		g.recordBackendFailure(b.Name)
 		finish(http.StatusBadGateway)
 		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "upstream error: "+err.Error())
+		return
+	}
+	limit, name := g.limits.MaxResponseBytes, "limits.max_response_bytes"
+	if mreq.Method == mcp.MethodToolsList {
+		limit, name = g.limits.MaxToolsListBytes, "limits.max_tools_list_bytes"
+	}
+	if int64(len(respBody)) > limit {
+		reason := fmt.Sprintf("%s reply of %d bytes is over %s (%d)", mreq.Method, len(respBody), name, limit)
+		g.recordBackendFailure(b.Name)
+		entry.Allowed = false
+		entry.Reason = "reply blocked: " + reason
+		finish(http.StatusBadGateway)
+		httperr.WriteRPC(w, http.StatusBadGateway, mreq.ID, -32000, "reply blocked: "+reason)
 		return
 	}
 	if br := g.breakers.Get(b.Name); br != nil {
@@ -673,9 +710,16 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 // All other responses pass through untouched.
 func (g *Gateway) modifyResponse(resp *http.Response) error {
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	inspecting := g.inspect && info != nil && info.method == mcp.MethodToolsList
+	// A reply over a size limit is refused before the breaker is fed, so it
+	// counts as a failure (the 502 it becomes is >= 500).
+	var limitErr error
+	if info != nil && !inspecting {
+		limitErr = g.limitResponse(resp, info)
+	}
 	// Feed the circuit breaker: a 5xx counts as a backend failure, anything
 	// else proves the backend alive.
-	if info != nil {
+	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
 			if resp.StatusCode >= http.StatusInternalServerError {
 				g.recordBackendFailure(info.server)
@@ -685,7 +729,10 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			}
 		}
 	}
-	if g.inspect && info != nil && info.method == mcp.MethodToolsList {
+	if limitErr != nil || info == nil {
+		return limitErr
+	}
+	if inspecting {
 		return g.inspectToolsListResponse(resp, info)
 	}
 	return nil

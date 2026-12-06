@@ -40,14 +40,22 @@ const (
 	// respawnBackoff is the minimum gap between spawn attempts, so a child
 	// that dies instantly cannot trigger a spawn storm.
 	respawnBackoff = time.Second
-	// maxLineBytes bounds a single JSON-RPC message read from the child.
-	maxLineBytes = 16 << 20
+	// defaultMaxLineBytes bounds a single JSON-RPC message read from the
+	// child unless Config.MaxLineBytes says otherwise.
+	defaultMaxLineBytes = 16 << 20
 	// initReplayTimeout bounds the re-handshake performed after a respawn.
 	initReplayTimeout = 10 * time.Second
 	// shutdownGrace is how long Close waits for a child to exit after its
 	// stdin closes before killing it.
 	shutdownGrace = 3 * time.Second
 )
+
+// ErrReplyTooLarge is returned by Call when the child's reply passed
+// Config.MaxLineBytes and the line could be matched to the call it answers
+// (it was the only call in flight). With several calls in flight the line
+// cannot be matched, since it is never parsed, and every call gets a plain
+// error that says so instead.
+var ErrReplyTooLarge = errors.New("backend reply exceeds the size limit")
 
 // Config describes how to spawn and talk to a stdio MCP server.
 type Config struct {
@@ -56,6 +64,13 @@ type Config struct {
 	Env            map[string]string // appended to the parent environment
 	Dir            string
 	RequestTimeout time.Duration // per-request reply deadline (default 30s)
+	// MaxLineBytes caps one JSON-RPC message from the child (default 16 MiB).
+	// A longer message fails the waiting calls and the child is killed (it
+	// is respawned on the next call).
+	MaxLineBytes int
+	// LimitName is the config field to name in the error for a reply over
+	// MaxLineBytes, e.g. "limits.max_response_bytes".
+	LimitName string
 }
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
@@ -359,7 +374,12 @@ func (c *Client) replayInitLocked() error {
 // child's stdout closes, then reaps the process and fails its stragglers.
 func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}) {
 	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), maxLineBytes)
+	maxLine := c.cfg.MaxLineBytes
+	if maxLine <= 0 {
+		maxLine = defaultMaxLineBytes
+	}
+	// Scanner needs room for the delimiter beyond the largest message.
+	sc.Buffer(make([]byte, 0, min(64*1024, maxLine)), maxLine+1)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -391,6 +411,15 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 			pc.ch <- callResult{msg: msg}
 		}
 	}
+	failure := errors.New("backend process exited before replying")
+	tooLong := false
+	if scErr := sc.Err(); errors.Is(scErr, bufio.ErrTooLong) {
+		// The child is still alive but its stream is no longer parseable.
+		// Kill it, otherwise Wait would block until it exits by itself.
+		tooLong = true
+		slog.Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
+		_ = cmd.Process.Kill()
+	}
 	err := cmd.Wait()
 
 	c.mu.Lock()
@@ -413,10 +442,27 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 	// Fail callers still waiting on this generation; newer generations'
 	// callers are untouched.
 	c.pmu.Lock()
+	inFlight := 0
+	for _, pc := range c.pending {
+		if pc.gen == gen {
+			inFlight++
+		}
+	}
+	if tooLong {
+		name := c.cfg.LimitName
+		if name == "" {
+			name = "the reply size limit"
+		}
+		if inFlight == 1 {
+			failure = fmt.Errorf("%w (%s): over %d bytes; the backend was stopped", ErrReplyTooLarge, name, maxLine)
+		} else {
+			failure = fmt.Errorf("backend stopped: it sent a reply over %s (%d bytes), which cannot be matched to one of the %d calls in flight, so all of them failed", name, maxLine, inFlight)
+		}
+	}
 	for id, pc := range c.pending {
 		if pc.gen == gen {
 			delete(c.pending, id)
-			pc.ch <- callResult{err: errors.New("backend process exited before replying")}
+			pc.ch <- callResult{err: failure}
 		}
 	}
 	c.pmu.Unlock()

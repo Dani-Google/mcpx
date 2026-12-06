@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 )
@@ -39,6 +40,9 @@ type Options struct {
 	Baseline string
 	// UpdateBaseline re-pins changed tools to their current definition.
 	UpdateBaseline bool
+	// Limits caps what a server may send back (tool count, reply sizes).
+	// The zero value means config.DefaultLimits().
+	Limits config.Limits
 	// Version is reported to servers as the client version.
 	Version string
 	// Progress, if set, is called as each server finishes.
@@ -75,6 +79,9 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 45 * time.Second
 	}
+	if opts.Limits == (config.Limits{}) {
+		opts.Limits = config.DefaultLimits()
+	}
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = 4
 	}
@@ -96,7 +103,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				// Cancelled while queued: don't start another server.
 				r.Error = err.Error()
 			} else {
-				inv, err := Fetch(ctx, s, opts.Timeout, opts.Version)
+				inv, err := FetchWithLimits(ctx, s, opts.Timeout, opts.Version, opts.Limits)
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools

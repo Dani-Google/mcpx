@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 )
@@ -22,9 +23,6 @@ const protocolVersion = "2025-06-18"
 // maxPages bounds tools/list pagination so a misbehaving server cannot keep
 // the scanner busy forever.
 const maxPages = 100
-
-// maxBody bounds a single HTTP response read from a server.
-const maxBody = 16 << 20
 
 // Inventory is what a server advertised to the scanner.
 type Inventory struct {
@@ -44,6 +42,13 @@ type notifyFunc func(ctx context.Context, method string) error
 // (following pagination). For stdio servers this starts the server process,
 // exactly as an MCP client would, and stops it afterwards.
 func Fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion string) (*Inventory, error) {
+	return FetchWithLimits(ctx, s, timeout, clientVersion, config.DefaultLimits())
+}
+
+// FetchWithLimits is Fetch with explicit size limits. A server that goes over
+// one fails with an error that names the limit; the scan then counts it as
+// not checked, never as clean.
+func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clientVersion string, lim config.Limits) (*Inventory, error) {
 	switch s.Transport {
 	case "stdio":
 		c := stdio.NewClient(s.Name, stdio.Config{
@@ -52,6 +57,8 @@ func Fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 			Env:            s.Env,
 			Dir:            s.Dir,
 			RequestTimeout: timeout,
+			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),
+			LimitName:      "limits.max_response_bytes or limits.max_tools_list_bytes",
 		})
 		defer func() { _ = c.Close() }()
 		var seq int
@@ -70,17 +77,17 @@ func Fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 		notify := func(_ context.Context, method string) error {
 			return c.Notify([]byte(`{"jsonrpc":"2.0","method":"` + method + `"}`))
 		}
-		return handshakeAndList(ctx, call, notify, clientVersion)
+		return handshakeAndList(ctx, call, notify, clientVersion, lim)
 	case "http":
-		h := &httpSession{url: s.URL, headers: s.Headers, client: &http.Client{Timeout: timeout}}
+		h := &httpSession{url: s.URL, headers: s.Headers, client: &http.Client{Timeout: timeout}, lim: lim}
 		defer h.close()
-		return handshakeAndList(ctx, h.call, h.notify, clientVersion)
+		return handshakeAndList(ctx, h.call, h.notify, clientVersion, lim)
 	default:
 		return nil, fmt.Errorf("unsupported transport %q", s.Transport)
 	}
 }
 
-func handshakeAndList(ctx context.Context, call rpcFunc, notify notifyFunc, clientVersion string) (*Inventory, error) {
+func handshakeAndList(ctx context.Context, call rpcFunc, notify notifyFunc, clientVersion string, lim config.Limits) (*Inventory, error) {
 	initRes, err := call(ctx, mcp.MethodInitialize, map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
@@ -118,6 +125,9 @@ func handshakeAndList(ctx context.Context, call rpcFunc, notify notifyFunc, clie
 			return inv, fmt.Errorf("tools/list: %w", err)
 		}
 		inv.Tools = append(inv.Tools, list.Tools...)
+		if int64(len(inv.Tools)) > lim.MaxToolsPerServer {
+			return inv, fmt.Errorf("tools/list: server lists more than limits.max_tools_per_server (%d) tools", lim.MaxToolsPerServer)
+		}
 		if list.NextCursor == "" || list.NextCursor == cursor {
 			break
 		}
@@ -147,6 +157,7 @@ type httpSession struct {
 	sessionID string
 	version   string
 	seq       int
+	lim       config.Limits
 }
 
 func (h *httpSession) newRequest(ctx context.Context, method string, body []byte) (*http.Request, error) {
@@ -196,11 +207,18 @@ func (h *httpSession) call(ctx context.Context, method string, params any) (json
 		h.sessionID = sid
 	}
 
+	limit, name := h.lim.MaxResponseBytes, "limits.max_response_bytes"
+	if method == mcp.MethodToolsList {
+		limit, name = h.lim.MaxToolsListBytes, "limits.max_tools_list_bytes"
+	}
 	var msg []byte
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-		msg, err = readSSEResponse(resp.Body, id)
+		msg, err = readSSEResponse(resp.Body, id, limit, h.lim.MaxSSEEventBytes)
 	} else {
-		msg, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		msg, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err == nil && int64(len(msg)) > limit {
+			err = fmt.Errorf("reply is over %s (%d bytes)", name, limit)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -228,7 +246,7 @@ func (h *httpSession) notify(ctx context.Context, method string) error {
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, h.lim.MaxResponseBytes))
 	resp.Body.Close()
 	return nil
 }
@@ -252,9 +270,11 @@ func (h *httpSession) close() {
 // readSSEResponse reads server-sent events until it finds the JSON-RPC
 // response whose id matches want. Notifications and server requests that
 // arrive first on the stream are skipped.
-func readSSEResponse(r io.Reader, want int) ([]byte, error) {
-	sc := bufio.NewScanner(io.LimitReader(r, maxBody))
-	sc.Buffer(make([]byte, 64*1024), maxBody)
+func readSSEResponse(r io.Reader, want int, limit, eventLimit int64) ([]byte, error) {
+	cr := &countingReader{r: io.LimitReader(r, limit+1)}
+	sc := bufio.NewScanner(cr)
+	// A line cannot be longer than the event it belongs to.
+	sc.Buffer(make([]byte, 0, min(64*1024, eventLimit)), int(eventLimit)+1)
 	var data strings.Builder
 	flush := func() []byte {
 		defer data.Reset()
@@ -288,13 +308,34 @@ func readSSEResponse(r io.Reader, want int) ([]byte, error) {
 				data.WriteByte('\n')
 			}
 			data.WriteString(strings.TrimPrefix(v, " "))
+			if int64(data.Len()) > eventLimit {
+				return nil, fmt.Errorf("an event is over limits.max_sse_event_bytes (%d bytes)", eventLimit)
+			}
 		}
 	}
 	if msg := flush(); msg != nil {
 		return msg, nil
 	}
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			return nil, fmt.Errorf("an event is over limits.max_sse_event_bytes (%d bytes)", eventLimit)
+		}
 		return nil, err
 	}
+	if cr.n > limit {
+		return nil, fmt.Errorf("event stream is over the reply size limit (%d bytes) without a response", limit)
+	}
 	return nil, errors.New("event stream ended without a response")
+}
+
+// countingReader counts the bytes read through it.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
