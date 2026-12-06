@@ -83,6 +83,38 @@ func (t *stderrTail) String() string {
 	return clip(strings.Join(t.lines, " | "), 300)
 }
 
+// stdoutNoise remembers the first non-JSON line a stdio server wrote to
+// stdout, so a failed start can name it. The stdio client logs these lines as
+// a warning, which the scan logger hides.
+type stdoutNoise struct {
+	mu    sync.Mutex
+	first string
+}
+
+// maxNoiseBytes bounds how much of one stdout line is kept before cleaning.
+const maxNoiseBytes = 4096
+
+func (n *stdoutNoise) add(line string) {
+	if len(line) > maxNoiseBytes {
+		line = line[:maxNoiseBytes]
+	}
+	line = cleanLine(line)
+	if line == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.first == "" {
+		n.first = line
+	}
+}
+
+func (n *stdoutNoise) String() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return clip(n.first, 200)
+}
+
 // cleanLine sanitises a line an untrusted server wrote, so it cannot repaint
 // or forge report lines on the terminal or smuggle control bytes into JSON and
 // SARIF output. It removes whole escape sequences, not just the ESC byte that
@@ -184,6 +216,19 @@ func childLine(name, line string) string {
 	return fmt.Sprintf("[%s] %s", name, line)
 }
 
+// noiseLine formats one non-JSON stdout line for -v output, or returns "" if
+// nothing is left after cleaning. Same sanitizing as childLine.
+func noiseLine(name, line string) string {
+	if len(line) > maxNoiseBytes {
+		line = line[:maxNoiseBytes]
+	}
+	line = clip(cleanLine(line), 300)
+	if line == "" {
+		return ""
+	}
+	return fmt.Sprintf("[%s] non-JSON on stdout: %s", visible(cleanLine(name)), line)
+}
+
 // quietLogger shows only errors from the stdio client. The gateway's INFO
 // lines ("stdio backend started") mean nothing in a scan, and a WARN such as
 // "backend exited" only repeats the failure the report already shows.
@@ -198,6 +243,7 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 	switch s.Transport {
 	case "stdio":
 		tail := &stderrTail{}
+		noise := &stdoutNoise{}
 		c := stdio.NewClient(s.Name, stdio.Config{
 			Command:        s.Command,
 			Args:           s.Args,
@@ -209,6 +255,14 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),
 			LimitName:      "limits.max_response_bytes or limits.max_tools_list_bytes",
 			Logger:         quietLogger(),
+			OnInvalidJSON: func(line string) {
+				noise.add(line)
+				if childStderr != nil {
+					if out := noiseLine(s.Name, line); out != "" {
+						fmt.Fprintln(childStderr, out)
+					}
+				}
+			},
 			OnStderr: func(line string) {
 				tail.add(line)
 				if childStderr != nil {
@@ -221,6 +275,9 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 		defer func() {
 			_ = c.Close()
 			if err != nil {
+				if n := noise.String(); n != "" {
+					err = fmt.Errorf("%w (server wrote non-JSON to stdout: %s)", err, n)
+				}
 				if t := tail.String(); t != "" {
 					err = fmt.Errorf("%w (server said: %s)", err, t)
 				}
