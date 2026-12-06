@@ -170,6 +170,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `mcpx scan` and stdio backends: one over-long stderr line no longer hides
+  the lines after it. A line over 4 KiB keeps its first 1 KiB and last 3 KiB and reading continues, so the
+  `(server said: ...)` text and `-v` output include the server's final error.
+  When the text does not fit, the error keeps the end of it, not the start.
+  (#150)
+- A failed stdio start no longer waits a fixed second when a grandchild process
+  (npx, uvx, shell wrappers) keeps stderr open: it now waits at most 100ms
+  after the child exits, and the stderr written before exit is kept. A failed
+  scan of such a server drops from about 1.03s to about 0.1s. (#153)
 - `mcpx scan`: server names, tool names, targets, errors, config paths and
   finding text in the text report, the live `scanned` line, the final
   `mcpx scan: <error>` line and the `--emit-config` comments are cleaned like

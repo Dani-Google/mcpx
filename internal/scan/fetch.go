@@ -64,6 +64,9 @@ type stderrTail struct {
 
 const stderrTailLines = 3
 
+// stderrTailRunes caps the "server said" text in an error.
+const stderrTailRunes = 300
+
 func (t *stderrTail) add(line string) {
 	line = cleanLine(line)
 	if line == "" {
@@ -80,7 +83,13 @@ func (t *stderrTail) add(line string) {
 func (t *stderrTail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return clip(strings.Join(t.lines, " | "), 300)
+	joined := visible(strings.Join(t.lines, " | "))
+	// When it does not fit, keep the end: the last line is the one that
+	// usually says why the server died.
+	if r := []rune(joined); len(r) > stderrTailRunes {
+		return "…" + string(r[len(r)-stderrTailRunes:])
+	}
+	return joined
 }
 
 // stdoutNoise remembers the first non-JSON line a stdio server wrote to

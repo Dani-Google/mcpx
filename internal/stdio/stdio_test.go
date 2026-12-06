@@ -458,3 +458,27 @@ func TestChildEnvCleanNeverNil(t *testing.T) {
 		t.Fatalf("got %#v, want empty non-nil slice (nil would make exec inherit the gateway environment)", got)
 	}
 }
+
+func TestDrainStderrCapsLinesAndKeepsReading(t *testing.T) {
+	long := strings.Repeat("x", 300000)
+	in := "first\r\n" + long + "\nmiddle\n" + long + "\n" + "last no newline"
+	var got []string
+	c := NewClient("t", Config{OnStderr: func(l string) { got = append(got, l) }})
+	c.drainStderr(strings.NewReader(in))
+	if len(got) != 5 || got[0] != "first" || got[2] != "middle" || got[4] != "last no newline" {
+		t.Fatalf("lines = %d: %.80q", len(got), got)
+	}
+	if !strings.HasSuffix(got[1], "xxx") || len(got[1]) > stderrLineCap+8 {
+		t.Fatalf("long line not capped: %d bytes", len(got[1]))
+	}
+}
+
+func TestDrainStderrKeepsEndOfLongLine(t *testing.T) {
+	in := strings.Repeat("p", 200000) + "EADDRINUSE\n" + "next\n"
+	var got []string
+	c := NewClient("t", Config{OnStderr: func(l string) { got = append(got, l) }})
+	c.drainStderr(strings.NewReader(in))
+	if len(got) != 2 || !strings.HasSuffix(got[0], "EADDRINUSE") || !strings.Contains(got[0], " ... ") || got[1] != "next" {
+		t.Fatalf("got %d lines, first ends %q", len(got), got[0][max(0, len(got[0])-20):])
+	}
+}
