@@ -79,7 +79,10 @@ auth:
 cors:
   enabled: true
   allowed_origins:
-    - "*"             # or list specific origins
+    - "*"             # or list specific origins. With a list, a request
+                      # whose Origin is not on it gets 403 (DNS-rebinding
+                      # protection); requests without Origin are unaffected.
+                      # "*" accepts any origin. Set a list in production.
   allowed_methods:
     - GET
     - POST

@@ -19,9 +19,11 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -248,6 +250,10 @@ func main() {
 		)
 	}
 
+	if w := openOriginWarning(cfg); w != "" {
+		slog.Warn(w, "listen", cfg.Listen)
+	}
+
 	go func() {
 		slog.Info("mcpx gateway starting",
 			"version", version,
@@ -397,12 +403,27 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 
 	handler = metricsMiddleware(mc, handler)
 
+	// An Origin that is not on an explicit allowed_origins list is refused
+	// with 403 (MCP Streamable HTTP: servers MUST validate Origin). It is
+	// audit-logged here because the request never reaches the gateway.
+	rejectOrigin := func(r *http.Request, origin string) {
+		al.Log(audit.Entry{
+			Timestamp:  time.Now().UTC(),
+			Server:     strings.SplitN(strings.TrimPrefix(r.URL.Path, "/mcp/"), "/", 2)[0],
+			Method:     r.Method,
+			ClientIP:   r.RemoteAddr,
+			Allowed:    false,
+			Reason:     originRejectReason(origin),
+			StatusCode: http.StatusForbidden,
+		})
+	}
 	if cfg.CORS != nil && cfg.CORS.Enabled {
 		corsCfg := cors.Config{
 			AllowedOrigins: cfg.CORS.AllowedOrigins,
 			AllowedMethods: cfg.CORS.AllowedMethods,
 			AllowedHeaders: cfg.CORS.AllowedHeaders,
 			MaxAge:         cfg.CORS.MaxAge,
+			OnReject:       rejectOrigin,
 		}
 		handler = cors.Middleware(corsCfg, handler)
 	} else {
@@ -424,6 +445,52 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	}
 
 	return middleware.RequestID(mux), al
+}
+
+// originRejectReason is the audit reason for a request refused because of its
+// Origin header. The value is client-controlled, so it is length-capped.
+func originRejectReason(origin string) string {
+	const maxLen = 200
+	if origin == "" {
+		return httperr.CodeOriginNotAllowed + ": empty or repeated Origin header"
+	}
+	if len(origin) > maxLen {
+		origin = origin[:maxLen] + "..."
+	}
+	return fmt.Sprintf("%s: Origin %q is not in cors.allowed_origins", httperr.CodeOriginNotAllowed, origin)
+}
+
+// openOriginWarning returns a startup warning when the gateway listens on a
+// loopback address, answers any Origin (cors off, or allowed_origins has "*")
+// and has no authentication. In that setup a web page can reach the gateway
+// through DNS rebinding and act on it. It returns "" when there is nothing to
+// warn about.
+func openOriginWarning(cfg *config.Config) string {
+	if cfg.Auth != nil && cfg.Auth.Enabled {
+		return ""
+	}
+	if cfg.CORS != nil && cfg.CORS.Enabled {
+		open := false
+		for _, o := range cfg.CORS.AllowedOrigins {
+			if strings.TrimSpace(o) == "*" {
+				open = true
+			}
+		}
+		if !open {
+			return ""
+		}
+	}
+	host, _, err := net.SplitHostPort(cfg.Listen)
+	if err != nil {
+		return ""
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return ""
+		}
+	}
+	return "gateway listens on loopback with auth off and accepts any Origin; a web page can reach it through DNS rebinding. Set cors.enabled with an explicit cors.allowed_origins list, or enable auth"
 }
 
 // reloadableHandler is an http.Handler that forwards every request to

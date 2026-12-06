@@ -16,7 +16,7 @@ Only `/mcp/` goes through the auth, rate-limit and policy chain below. `/health`
 
 Outermost first:
 
-1. CORS
+1. CORS and Origin check (an `Origin` not on an explicit `allowed_origins` list gets 403)
 2. Metrics
 3. Tracing (only when enabled)
 4. Auth

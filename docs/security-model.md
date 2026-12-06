@@ -96,4 +96,4 @@ It also runs only on `tools/call` arguments and their replies, and on stream rep
 - Put expensive/destructive tools behind tighter per-tool rate limits.
 - Terminate TLS in front of mcpx; never accept bearer tokens over plaintext.
 - `/health`, `/servers` and `/metrics` need no credentials. Keep them off the public network.
-- If you serve browser clients, set `cors.allowed_origins` to your own origins; the default allows any origin.
+- Set `cors.enabled: true` with `cors.allowed_origins` to your own origins (or to an empty list if no browser should reach the gateway). A request with any other `Origin` then gets `403`, which blocks cross-origin pages, including most DNS-rebinding requests ([details](configuration.md#origin-check-dns-rebinding)). The default allows any origin and does no check; mcpx warns at startup when it listens on loopback with auth off and that default.

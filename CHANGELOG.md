@@ -55,6 +55,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking for browser setups with an explicit `cors.allowed_origins` list:**
+  a request whose `Origin` header is not on the list now gets `403` with the
+  usual JSON error (reason code `origin_not_allowed`) for every method,
+  preflight included, and an audit entry. Before, such a request was served
+  and only the CORS headers were left off. This is the MCP Streamable HTTP
+  rule that servers MUST answer `403` to an invalid `Origin`, and it stops a
+  DNS-rebinding page from driving the gateway. Requests with no `Origin`
+  (curl, native clients) and configs that allow `*` (the default) behave as
+  before. Origins are compared case-insensitively, ignoring a trailing slash
+  and the default port; `null` passes only if you list it. An empty
+  `allowed_origins` with `cors.enabled: true` now refuses every request that
+  carries an `Origin`. The gateway also logs a startup warning when it listens
+  on loopback with auth off and accepts any origin. See
+  [docs/configuration.md](docs/configuration.md#cors) (#89).
 - **Behaviour change:** `mcpx.yaml` is decoded strictly. An unknown or
   misspelled key anywhere in the file (for example `deny_toolz`, or `auth`
   placed under a server) now fails the load with an error that names the
