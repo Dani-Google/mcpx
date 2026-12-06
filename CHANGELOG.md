@@ -170,6 +170,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Metrics: the `server` label of `mcpx_requests_total` and the latency
+  histogram, and the `method` label of `mcpx_requests_total`, can no longer be
+  chosen by clients. `server` is a configured name or `unknown`; `method` is a
+  known MCP method from the client-supplied `X-MCP-Method` header (not
+  verified against the body) or the HTTP method, else `OTHER`. Series that used to carry
+  made-up names now appear under `server="unknown"` (#139).
 - The audit `client_ip` no longer includes the TCP port (`203.0.113.7`, not
   `203.0.113.7:51244`), so entries from one client group together. IPv6 is
   logged without brackets or zone. See `trusted_proxies` under Added for

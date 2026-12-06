@@ -173,3 +173,16 @@ func TestParseToolCall_TrailingDataIsError(t *testing.T) {
 		}
 	}
 }
+
+func TestKnownMethod(t *testing.T) {
+	for _, m := range []string{"tools/call", "initialize", "notifications/initialized"} {
+		if !mcp.KnownMethod(m) {
+			t.Errorf("%q should be known", m)
+		}
+	}
+	for _, m := range []string{"", "evil/1", "TOOLS/CALL", "tools/call "} {
+		if mcp.KnownMethod(m) {
+			t.Errorf("%q should not be known", m)
+		}
+	}
+}

@@ -41,6 +41,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
+	"github.com/rohitgollarahalli/mcpx/internal/mcp"
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
 	"github.com/rohitgollarahalli/mcpx/internal/middleware"
 	"github.com/rohitgollarahalli/mcpx/internal/policy"
@@ -421,7 +422,11 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		handler = tracing.Middleware(handler)
 	}
 
-	handler = metricsMiddleware(mc, handler)
+	configured := make(map[string]bool, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		configured[srv.Name] = true
+	}
+	handler = metricsMiddleware(mc, configured, handler)
 
 	// A refused request never reaches the metrics middleware above, so it is
 	// counted here, and audit-logged because it never reaches the gateway.
@@ -430,10 +435,6 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	// client-chosen: the server label is a configured name (else "unknown")
 	// and the method a standard one (else "OTHER"), or an unauthenticated
 	// client could create unbounded series.
-	configured := make(map[string]bool, len(cfg.Servers))
-	for _, srv := range cfg.Servers {
-		configured[srv.Name] = true
-	}
 	// Validate already accepted trusted_proxies (proxy.New also checks them);
 	// nil means direct peer only.
 	clients, err := clientip.New(cfg.TrustedProxies)
@@ -441,18 +442,8 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		slog.Error("invalid trusted_proxies", "error", err)
 	}
 	refused := func(r *http.Request, reason string) {
-		server := "unknown"
-		if strings.HasPrefix(r.URL.Path, "/mcp/") {
-			if name := extractServerName(r.URL.Path); configured[name] {
-				server = name
-			}
-		}
-		method := "OTHER"
-		switch r.Method {
-		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
-			http.MethodHead, http.MethodOptions, http.MethodPatch:
-			method = r.Method
-		}
+		server := metricServer(configured, r.URL.Path)
+		method := metricMethod(r, false)
 		mc.RecordRequest(server, method, http.StatusForbidden, 0)
 		al.Log(audit.Entry{
 			Timestamp:  time.Now().UTC(),
@@ -617,7 +608,7 @@ func (r *reloadableHandler) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 }
 
 // metricsMiddleware wraps a handler to track request count, latency, and active connections.
-func metricsMiddleware(mc *metrics.Collector, next http.Handler) http.Handler {
+func metricsMiddleware(mc *metrics.Collector, configured map[string]bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mc.IncrActiveConnections()
 		defer mc.DecrActiveConnections()
@@ -627,11 +618,8 @@ func metricsMiddleware(mc *metrics.Collector, next http.Handler) http.Handler {
 
 		next.ServeHTTP(rw, r)
 
-		server := extractServerName(r.URL.Path)
-		method := r.Header.Get("X-MCP-Method")
-		if method == "" {
-			method = r.Method
-		}
+		server := metricServer(configured, r.URL.Path)
+		method := metricMethod(r, true)
 
 		mc.RecordRequest(server, method, rw.statusCode, time.Since(start))
 
@@ -667,6 +655,34 @@ func (rw *responseWriter) Flush() {
 }
 
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
+
+// metricServer returns the server metric label: a configured server name,
+// else "unknown". The path is client-chosen, so it never becomes a label as is.
+func metricServer(configured map[string]bool, path string) string {
+	if strings.HasPrefix(path, "/mcp/") {
+		if name := extractServerName(path); configured[name] {
+			return name
+		}
+	}
+	return "unknown"
+}
+
+// metricMethod returns the method metric label: a known MCP method from the
+// X-MCP-Method header (only when useHeader is set), else a standard HTTP
+// method, else "OTHER". Both sources are client-chosen.
+func metricMethod(r *http.Request, useHeader bool) string {
+	if useHeader {
+		if m := r.Header.Get("X-MCP-Method"); mcp.KnownMethod(m) {
+			return m
+		}
+	}
+	switch r.Method {
+	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+		http.MethodHead, http.MethodOptions, http.MethodPatch:
+		return r.Method
+	}
+	return "OTHER"
+}
 
 // extractServerName extracts the server name from /mcp/{server}/...
 func extractServerName(path string) string {

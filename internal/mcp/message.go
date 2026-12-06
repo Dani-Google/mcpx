@@ -217,6 +217,30 @@ const (
 	MethodPromptList   = "prompts/list"
 )
 
+// knownMethods lists the methods of MCP spec revision 2025-11-25.
+var knownMethods = map[string]bool{
+	MethodToolsCall: true, MethodToolsList: true, MethodInitialize: true,
+	MethodInitialized: true, MethodPing: true, MethodResourceRead: true,
+	MethodResourceList: true, MethodPromptGet: true, MethodPromptList: true,
+	"resources/templates/list": true, "resources/subscribe": true,
+	"resources/unsubscribe": true, "completion/complete": true,
+	"logging/setLevel": true, "roots/list": true,
+	"sampling/createMessage": true, "elicitation/create": true,
+	"notifications/cancelled": true, "notifications/progress": true,
+	"notifications/message": true, "notifications/resources/updated": true,
+	"notifications/resources/list_changed": true,
+	"notifications/tools/list_changed":     true,
+	"notifications/prompts/list_changed":   true,
+	"notifications/roots/list_changed":     true,
+	"tasks/get":                            true, "tasks/result": true, "tasks/list": true,
+	"tasks/cancel": true, "notifications/tasks/status": true,
+	"notifications/elicitation/complete": true,
+}
+
+// KnownMethod reports whether m is a method defined by the MCP specification.
+// Metrics use it to keep client-chosen method names out of labels.
+func KnownMethod(m string) bool { return knownMethods[m] }
+
 // ValidMethod reports whether m is a method name a gateway can judge exactly
 // as a backend would: non-empty, no leading or trailing whitespace, and no
 // control characters (U+0000 to U+001F, U+007F). A backend that trims the
