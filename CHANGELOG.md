@@ -170,6 +170,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `mcpx scan`: when a server fails to start or answer, the text summary now
+  says `1 of 2 servers could not be scanned` (also for skipped servers and
+  unreadable configs, or `no tools were inspected`) instead of the green "no
+  warnings" / "no issues found". JSON and SARIF are unchanged.
 - Metrics: the `server` label of `mcpx_requests_total` and the latency
   histogram, and the `method` label of `mcpx_requests_total`, can no longer be
   chosen by clients. `server` is a configured name or `unknown`; `method` is a

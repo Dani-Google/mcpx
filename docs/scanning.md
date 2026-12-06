@@ -64,6 +64,8 @@ The scanner only runs the MCP handshake and `tools/list`, and **never calls a to
 
 In the text report, INFO findings are folded into one line per server and rule (`18 tools: browser_click, ...`), and a server with only INFO findings reads `✓ no warnings · 18 notes`, not `no issues`. Log lines from mcpx itself and the stderr of stdio servers stay out of the report; if a server fails to start, the last lines it wrote (control characters removed) are appended to the error, which also lands in JSON and SARIF, so do not publish those reports if a server prints secrets on startup. JSON and SARIF always carry every finding.
 
+If part of the scan did not run (a server could not be scanned, a server was skipped, a config file was unreadable), the summary says so in red (`1 of 2 servers could not be scanned — 2 tools inspected in the rest: no warnings, 2 info notes`), and it never reads "no issues found" or the green "no warnings". When no tools were inspected at all it reads `no tools were inspected`. JSON and SARIF are unchanged.
+
 Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `2` an error, `130` interrupted (SIGINT or SIGTERM). A missing config or a server that could not be scanned counts as an error, so a broken setup never passes a CI gate as clean.
 
 ## Scan your MCP configs in CI
