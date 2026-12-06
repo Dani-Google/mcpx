@@ -1,0 +1,231 @@
+package dlp
+
+import (
+	"strings"
+	"testing"
+)
+
+func scanner(t *testing.T, groups []string, custom ...CustomRule) *Scanner {
+	t.Helper()
+	s, err := New(groups, custom)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestBuiltinRules(t *testing.T) {
+	all := scanner(t, Groups)
+	tests := []struct {
+		name, text, rule string
+		hit              bool
+	}{
+		{"aws akia", "key AKIAIOSFODNN7EXAMPLE here", "aws_access_key_id", true},
+		{"aws asia", "ASIAIOSFODNN7EXAMPLE", "aws_access_key_id", true},
+		{"aws too short", "AKIAIOSFODNN7EXAM", "aws_access_key_id", false},
+		{"aws lowercase", "akiaiosfodnn7example", "aws_access_key_id", false},
+
+		{"github ghp", "ghp_" + strings.Repeat("a1B2", 9), "github_token", true},
+		{"github pat", "github_pat_11ABCDEFG0abcdefghijkl_" + strings.Repeat("x", 30), "github_token", true},
+		{"github too short", "ghp_abc123", "github_token", false},
+		{"github prose", "the ghp_ prefix marks a classic token", "github_token", false},
+		{"gitlab", "glpat-" + strings.Repeat("a", 20), "gitlab_token", true},
+		{"gitlab short", "glpat-abc", "gitlab_token", false},
+		{"jwt", "eyJ" + "hbGciOiJIUzI1NiJ9.eyJ" + "zdWIiOiIxMjM0NTYifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "jwt", true},
+		{"jwt alg none", "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.", "jwt", true},
+		{"jwt near miss", "eyJhbGci.notjson.sig", "jwt", false},
+		{"pem full", "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIE\nabc\n-----END " + "RSA PRIVATE KEY-----", "private_key", true},
+		{"pem pkcs8", "-----BEGIN " + "PRIVATE KEY-----\nMIIE", "private_key", true},
+		{"pem encrypted", "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----\nx\n-----END " + "ENCRYPTED PRIVATE KEY-----", "private_key", true},
+		{"pem public is fine", "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----", "private_key", false},
+		{"pem certificate is fine", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", "private_key", false},
+		{"card visa test", "card 4111 1111 1111 1111 ok", "payment_card", true},
+		{"card dashes", "4111-1111-1111-1111", "payment_card", true},
+		{"card then cvv", "4111111111111111 123", "payment_card", true},
+		{"card inside long digit run", "41111111111111111234", "payment_card", false},
+		{"card after letter", "x4111111111111111", "payment_card", true},
+		{"iban then currency", "IBAN DE89370400440532013000 EUR", "iban", true},
+		{"iban spaced then code", "DE89 3704 0044 0532 0130 00 ABCD", "iban", true},
+		{"aws after underscore", "key_AKIAIOSFODNN7EXAMPLE_x", "aws_access_key_id", true},
+		{"github after underscore", "tok_ghp_" + strings.Repeat("a1B2", 9), "github_token", true},
+		{"pgp private key", "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nabc\n-----END " + "PGP PRIVATE KEY BLOCK-----", "private_key", true},
+		{"pgp public key", "-----BEGIN PGP PUBLIC KEY BLOCK-----\nabc\n-----END PGP PUBLIC KEY BLOCK-----", "private_key", false},
+		{"card bad luhn", "4111 1111 1111 1112", "payment_card", false},
+		{"card all same", "0000000000000000", "payment_card", false},
+		{"card too short", "411111111111", "payment_card", false},
+		{"iban gb", "pay GB82 WEST 1234 5698 7654 32 now", "iban", true},
+		{"iban compact", "DE89370400440532013000", "iban", true},
+		{"iban bad checksum", "GB82 WEST 1234 5698 7654 33", "iban", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := all.Scan(tt.text)[tt.rule] > 0
+			if got != tt.hit {
+				t.Fatalf("Scan(%q)[%s] hit=%v, want %v (findings %v)", tt.text, tt.rule, got, tt.hit, all.Scan(tt.text))
+			}
+		})
+	}
+}
+
+func TestSecondNumberAfterAcceptedPrefixIsFound(t *testing.T) {
+	s := scanner(t, Groups)
+	for in, want := range map[string]int{
+		"4111111111111111 4111111111111111":             2,
+		"4111 1111 1111 1111 4111 1111 1111 1111":       2,
+		"DE89370400440532013000 DE89370400440532013000": 2,
+		"order 41111111111111111109 shipped":            0, // Luhn-valid first 19 digits of a 20-digit run
+	} {
+		got := s.Scan(in)["payment_card"] + s.Scan(in)["iban"]
+		if got != want {
+			t.Errorf("%q: %d findings, want %d", in, got, want)
+		}
+	}
+	out, _ := s.Redact("4111111111111111 4111111111111111")
+	if strings.Contains(out, "4111") {
+		t.Errorf("second card leaked: %q", out)
+	}
+}
+
+func TestDefaultGroupsExcludeNumbers(t *testing.T) {
+	s := scanner(t, nil)
+	if n := s.Scan("4111 1111 1111 1111 DE89370400440532013000").Total(); n != 0 {
+		t.Fatalf("payment_card and iban must be opt-in, got %d findings", n)
+	}
+	if n := s.Scan("AKIAIOSFODNN7EXAMPLE").Total(); n != 1 {
+		t.Fatalf("aws key not found by default")
+	}
+}
+
+func TestRedactMarker(t *testing.T) {
+	s := scanner(t, nil)
+	got, f := s.Redact("a AKIAIOSFODNN7EXAMPLE b")
+	if got != "a [REDACTED:aws_access_key_id] b" || f["aws_access_key_id"] != 1 {
+		t.Fatalf("got %q %v", got, f)
+	}
+	got, _ = s.Redact("k\n-----BEGIN " + "PRIVATE KEY-----\nMIIE\n-----END " + "PRIVATE KEY-----\nafter")
+	if got != "k\n[REDACTED:private_key]\nafter" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCustomRules(t *testing.T) {
+	s := scanner(t, []string{}, CustomRule{"internal-id", "ACME-[0-9]{8}"})
+	if got, _ := s.Redact("see ACME-12345678"); got != "see [REDACTED:internal-id]" {
+		t.Fatalf("got %q", got)
+	}
+	bad := []CustomRule{
+		{"Bad Name", "x"}, {"", "x"}, {"ok", "("}, {"ok", "a*"}, {"private_key", "x"},
+	}
+	for _, c := range bad {
+		if _, err := New(nil, []CustomRule{c}); err == nil {
+			t.Errorf("custom rule %+v accepted", c)
+		}
+	}
+	if _, err := New(nil, []CustomRule{{"a", "x"}, {"a", "y"}}); err == nil {
+		t.Error("duplicate custom name accepted")
+	}
+	if _, err := New([]string{"nope"}, nil); err == nil {
+		t.Error("unknown group accepted")
+	}
+}
+
+func TestRedactJSON(t *testing.T) {
+	s := scanner(t, nil)
+	in := `{"id":7,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=AKIAIOSFODNN7EXAMPLE <b>"}],"n":1.50,"ok":true,"z":null}}`
+	out, f, err := s.RedactJSON([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"id":7,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"k=[REDACTED:aws_access_key_id] <b>"}],"n":1.50,"ok":true,"z":null}}`
+	if string(out) != want || f["aws_access_key_id"] != 1 {
+		t.Fatalf("got  %s\nwant %s\nf=%v", out, want, f)
+	}
+}
+
+func TestJSONEscapedSecretIsFound(t *testing.T) {
+	s := scanner(t, nil)
+	f, err := s.ScanJSON([]byte(`{"a":"AKIAIOSFODNN7EXAMPLE"}`))
+	if err != nil || f["aws_access_key_id"] != 1 {
+		t.Fatalf("f=%v err=%v", f, err)
+	}
+	out, _, _ := s.RedactJSON([]byte(`{"a":["x",{"b":"AKIAIOSFODNN7EXAMPLE"}]}`))
+	if strings.Contains(string(out), "AKIA") || !strings.Contains(string(out), "[REDACTED:aws_access_key_id]") {
+		t.Fatalf("out %s", out)
+	}
+}
+
+func TestSecretInKeyAndDuplicateKeys(t *testing.T) {
+	s := scanner(t, nil)
+	out, f, err := s.RedactJSON([]byte(`{"AKIAIOSFODNN7EXAMPLE":1,"t":"a","t":"AKIAIOSFODNN7EXAMPLE"}`))
+	if err != nil || f.Total() != 2 || strings.Contains(string(out), "AKIA") {
+		t.Fatalf("out=%s f=%v err=%v", out, f, err)
+	}
+	if string(out) != `{"[REDACTED:aws_access_key_id]":1,"t":"a","t":"[REDACTED:aws_access_key_id]"}` {
+		t.Fatalf("out=%s", out)
+	}
+}
+
+func TestInvalidJSON(t *testing.T) {
+	s := scanner(t, nil)
+	for _, in := range []string{``, `{`, `{"a":`, `[1,2`, `{"a":1} {"b":2}`, `nope`, `{"a":1}x`} {
+		if _, err := s.ScanJSON([]byte(in)); err == nil {
+			t.Errorf("ScanJSON(%q) accepted", in)
+		}
+		if _, _, err := s.RedactJSON([]byte(in)); err == nil {
+			t.Errorf("RedactJSON(%q) accepted", in)
+		}
+	}
+}
+
+func TestDeepNestingDoesNotOverflow(t *testing.T) {
+	s := scanner(t, nil)
+	deep := strings.Repeat("[", 200000) + `"AKIAIOSFODNN7EXAMPLE"` + strings.Repeat("]", 200000)
+	if _, err := s.ScanJSON([]byte(deep)); err != nil {
+		// Go's decoder caps nesting at 10000; an error is acceptable, a crash is not.
+		t.Logf("deep nesting refused: %v", err)
+	}
+}
+
+func TestRoundTripPreservesValue(t *testing.T) {
+	s := scanner(t, nil)
+	in := `{"a":[1,2,{"b":"x\n\"y\"é"}],"c":{"d":[]},"e":{}}`
+	out, f, err := s.RedactJSON([]byte(in))
+	if err != nil || f.Total() != 0 || string(out) != in {
+		t.Fatalf("out=%s f=%v err=%v", out, f, err)
+	}
+	// Force the rewrite path with an unrelated hit and compare structure.
+	in2 := `{"a":[1,2,{"b":"x\n\"y\"é"}],"c":{"d":[]},"e":{},"k":"AKIAIOSFODNN7EXAMPLE"}`
+	out, _, _ = s.RedactJSON([]byte(in2))
+	want := `{"a":[1,2,{"b":"x\n\"y\"é"}],"c":{"d":[]},"e":{},"k":"[REDACTED:aws_access_key_id]"}`
+	if string(out) != want {
+		t.Fatalf("out=%s", out)
+	}
+}
+
+func BenchmarkRedactJSON1MiB(b *testing.B) {
+	s, _ := New(benchGroups, nil)
+	chunk := `{"type":"text","text":"Lorem ipsum dolor sit amet, order 20250101123456 shipped to 12 Main Street, call 555-0100. Status OK."},`
+	var sb strings.Builder
+	sb.WriteString(`{"jsonrpc":"2.0","id":1,"result":{"content":[`)
+	for sb.Len() < 1<<20 {
+		sb.WriteString(chunk)
+	}
+	sb.WriteString(`{"type":"text","text":"end"}]}}`)
+	raw := []byte(sb.String())
+	b.SetBytes(int64(len(raw)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, _, err := s.RedactJSON(raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+var benchGroups = DefaultGroups
+
+func BenchmarkRedactJSON1MiBAllGroups(b *testing.B) {
+	old := benchGroups
+	benchGroups = Groups
+	defer func() { benchGroups = old }()
+	BenchmarkRedactJSON1MiB(b)
+}

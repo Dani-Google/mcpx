@@ -247,6 +247,7 @@ Without the action, use the CLI directly: `mcpx scan --format sarif --fail-on hi
 | Argument rules | Constrain what a tool may be called with (`equals`, `one_of`, `prefix`, `suffix`, `regex`, `required`) | [Policy](docs/policy.md#argument-level-rules) |
 | Per-client policies | Each caller gets an identity and a narrower policy | [Policy](docs/policy.md#per-client-policies) |
 | Tool integrity pinning | Hashes each tool's full schema and flags or drops changes | [Policy](docs/policy.md#tool-integrity-pinning) |
+| Secret and PII detection | Opt-in: finds known token formats, private keys and checksummed numbers in tool arguments and results; block, redact or warn | [Configuration](docs/configuration.md#secret-and-pii-detection) |
 | Rate limiting | Global and per-tool token buckets | [Configuration](docs/configuration.md#rate-limiting) |
 | Circuit breaker | Fails fast with `503` when a backend keeps failing | [Configuration](docs/configuration.md#circuit-breaker) |
 | Response caching | Opt-in per tool, never caches errors or anything a client may not call | [Configuration](docs/configuration.md#response-caching) |

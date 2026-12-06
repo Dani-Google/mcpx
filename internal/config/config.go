@@ -268,6 +268,8 @@ type InspectionConfig struct {
 	// deliver a tools/list reply it must inspect (default 30s). A reply that
 	// is not complete by then is blocked.
 	ToolsListTimeout Duration `yaml:"tools_list_timeout"`
+	// DLP detects and redacts secrets and PII in tool arguments and results.
+	DLP *DLPConfig `yaml:"dlp"`
 	// ToolResults scans tools/call replies for hidden Unicode, injection and
 	// directive phrases, exfiltration instructions and encoded blobs:
 	// "off" (default), "warn" (audit-log findings, forward the reply) or
@@ -1040,6 +1042,11 @@ func (c *Config) Validate() error {
 			// valid
 		default:
 			return fmt.Errorf("inspection.tool_integrity must be \"off\", \"warn\", or \"enforce\" (got %q)", c.Inspection.ToolIntegrity)
+		}
+		if c.Inspection.DLP != nil {
+			if err := c.Inspection.DLP.validate(); err != nil {
+				return err
+			}
 		}
 	}
 

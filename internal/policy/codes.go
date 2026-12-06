@@ -36,6 +36,15 @@ const (
 	// CodeToolNotPinned: inspection.tool_integrity is enforce and the gateway
 	// has not seen this tool name in a tools/list reply from the server.
 	CodeToolNotPinned Code = "tool_not_pinned"
+	// CodeDLPArgument: inspection.dlp.arguments is block and a tools/call
+	// argument matched a rule (HTTP 403). The matched text is never reported.
+	CodeDLPArgument Code = "dlp_argument"
+	// CodeDLPResult: inspection.dlp.results is block and a tool result
+	// matched a rule (HTTP 502; the reply is replaced by a JSON-RPC error).
+	CodeDLPResult Code = "dlp_result"
+	// CodeDLPUninspectable: inspection.dlp is block (or results is redact) and
+	// the gateway could not read the message as JSON, so it could not be checked (fail closed).
+	CodeDLPUninspectable Code = "dlp_uninspectable"
 )
 
 // Codes for requests the gateway refuses with HTTP 400 before policy

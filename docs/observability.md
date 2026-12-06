@@ -16,6 +16,7 @@ mcpx_breaker_trips_total 1
 mcpx_breaker_state{server="database"} 1
 mcpx_cache_lookups_total{server="docs",tool="search_docs",result="hit"} 17
 mcpx_cache_entries 24
+mcpx_dlp_findings_total{server="docs",direction="result",rule="aws_access_key_id",action="redact"} 2
 ```
 
 **Grafana dashboard.** A ready-made dashboard ships in [`deploy/grafana/dashboards/mcpx.json`](../deploy/grafana/dashboards/mcpx.json): request rate, 5xx ratio, p50/p95/p99 latency, allow-vs-deny policy decisions, top and denied tools (per client), auth failures, rate-limit hits, circuit-breaker state, and cache hit ratio, all filterable by server. To see it running against the demo:
@@ -61,7 +62,7 @@ Tracing is strictly opt-in: when disabled (the default) it is a no-op with negli
 
 ## Audit Logging
 
-Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
+Every request that reaches the gateway is logged as one JSON object with the server name, method, tool name, authenticated client, client IP, policy decision (`allowed`, with a `reason` when denied), cache outcome, status code and latency. With `inspection.dlp` on, an entry that had findings also carries `dlp`, a count per rule id (`"dlp":{"aws_access_key_id":1}`); the matched text is never logged. Requests rejected earlier in the chain are not audited: an authentication failure (`401`) or a rate-limit rejection (`429`) shows up only in the metrics (`mcpx_auth_failures_total`, `mcpx_rate_limit_hits_total`). Every response carries an `X-Request-ID` for correlation. All gateway-generated errors share one JSON envelope, `{"error":{"code":...,"message":...}}`, or a JSON-RPC error when the request carried a parseable message.
 
 ```yaml
 audit:

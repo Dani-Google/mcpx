@@ -133,6 +133,18 @@ inspection:
   # Max wait for a tools/list reply the gateway must inspect, counted from
   # when the response headers arrive (default 30s; 0 or unset = 30s).
   # tools_list_timeout: 30s
+  # Detect secrets and card/bank numbers in tool arguments and results with
+  # fixed patterns (no model, no network). Off by default; see
+  # docs/configuration.md#secret-and-pii-detection and the limits in
+  # docs/security-model.md.
+  # dlp:
+  #   arguments: block      # off | warn | block
+  #   results: redact       # off | warn | redact | block
+  #   builtin: [private_key, jwt, cloud_keys, vcs_tokens]   # + payment_card, iban
+  #   custom:
+  #     - { name: internal-id, regex: "ACME-[0-9]{8}" }
+  #   allow_tools: [vault_read]
+
   # Scan tools/call replies (JSON and SSE, stdio too) for hidden Unicode,
   # injection and directive phrases, exfiltration instructions and long
   # encoded blobs, using scan rules MCPX001, 002, 004, 007 and 008.

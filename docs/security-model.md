@@ -21,6 +21,7 @@ This applies to the gateway. The separate `mcpx scan` command does match known a
 | **Resource exhaustion** | Hammering expensive tools; oversized request or reply bodies | Global + per-tool **rate limiting**; `limits:` caps on client request bodies (default 4 MiB, `413`) and backend replies | Good |
 | **Tool-description prompt injection** | Imperative instructions embedded in a description the model reads ([Invariant Labs](https://invariantlabs.ai/blog/mcp-security-notification-tool-poisoning-attacks)) | Pinning detects *changes*; least-privilege policy limits blast radius | Partial (see non-goals) |
 | **Advanced Tool Poisoning (ATPA) / runtime output injection** | Payload appears only in dynamic tool *output* or error strings ([CyberArk](https://www.cyberark.com/resources/threat-research-blog/poison-everywhere-no-output-from-your-mcp-server-is-safe)) | Optional **[tool result scan](#tool-result-scan)** (`inspection.tool_results`): hidden Unicode, known injection and directive phrases, exfiltration instructions, long encoded blobs | Partial, best effort: a paraphrase gets past it |
+| **Secret leakage / exfiltration through a tool call** | A model pastes a credential it read from one tool into the arguments of another, or a tool returns a secret in its result ([MCP spec, Tools security considerations](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#security-considerations)) | **`inspection.dlp`**: fixed patterns for private keys, JWTs, AWS, GitHub and GitLab tokens (optionally card and IBAN numbers) in arguments and results; block, redact or warn | Partial (known formats only; see below) |
 | **Indirect prompt injection / lethal trifecta** | Untrusted data + sensitive data + an exfiltration channel in one agent session ([Simon Willison](https://simonwillison.net/2025/Jun/16/the-lethal-trifecta/)) | None (architectural; address with least-privilege scoping at the agent layer) | Out of scope |
 
 ## OAuth 2.1 resource-server conformance
@@ -72,11 +73,25 @@ A `tools/call` result is text the model reads, which makes it the usual path for
 
 **Response cache.** A reply is scanned before it is cached, so a blocked reply is never stored. A cache hit is served as it was stored and is not scanned again.
 
+## Data loss prevention limits
+
+`inspection.dlp` is a net with known holes, not a guarantee that no secret leaves. It matches **known token formats and checksummed numbers** in text. It does not catch:
+
+- A secret in a format it has no rule for (add a `custom` rule), or one with no fixed shape, such as a password or a random string. There is no entropy rule, on purpose: it produces too many false positives to switch on by default.
+- A secret that is encoded (base64, hex, URL-encoded), encrypted, compressed, reversed or otherwise changed before it is sent. Only JSON string escapes are undone.
+- A secret split across several strings, several SSE events or several calls, or spelled out in words.
+- A secret inside an image, audio or other binary content.
+- A secret a model has paraphrased, or a value that is sensitive only in context (a name, an address, a diagnosis).
+- Anything sent outside the gateway. A client or server that does not go through mcpx is not covered, and stdio server stderr and logs are not read.
+
+It also runs only on `tools/call` arguments and their replies, and on stream replies to a `GET`; other methods (`resources/read`, `prompts/get`) are not checked. A secret the client sends as a JSON-RPC `id` is checked like any other string. Treat a finding as evidence worth acting on, and a clean result as "nothing matched".
+
 ## Hardening checklist
 
 - Set `auth.enabled: true` (prefer `oauth` with audience validation in production).
 - Use `policy.allow_tools` (allow-list) rather than only deny-lists.
 - Enable `inspection.tool_integrity: enforce` and `inspection.filter_tools_list: true`.
+- Consider `inspection.dlp` (`arguments: block`, `results: redact`) when tools can reach credentials.
 - Enable audit logging and ship it somewhere durable. It records requests that reach the gateway; alert on `mcpx_auth_failures_total` and `mcpx_rate_limit_hits_total` for the ones rejected before it.
 - Put expensive/destructive tools behind tighter per-tool rate limits.
 - Terminate TLS in front of mcpx; never accept bearer tokens over plaintext.

@@ -28,6 +28,7 @@ type Collector struct {
 	breakerTrips    atomic.Int64
 	breakerState    map[string]*atomic.Int64 // label: server; 0 closed, 1 open, 2 half-open
 	cacheLookups    map[string]*atomic.Int64 // label: server,tool,result (hit/miss)
+	dlpFindings     map[string]*atomic.Int64 // label: server,direction,rule,action
 	cacheEvictions  atomic.Int64
 	cacheEntries    atomic.Int64
 
@@ -53,6 +54,7 @@ func New() *Collector {
 		policyDecisions: make(map[string]*atomic.Int64),
 		breakerState:    make(map[string]*atomic.Int64),
 		cacheLookups:    make(map[string]*atomic.Int64),
+		dlpFindings:     make(map[string]*atomic.Int64),
 		latencySum:      make(map[string]*atomic.Int64),
 		latencyCount:    make(map[string]*atomic.Int64),
 		latencyBuckets:  make(map[string]map[string]*atomic.Int64),
@@ -107,6 +109,15 @@ func (c *Collector) RecordToolCall(server, tool, decision, client string) {
 
 	policyLabel := fmt.Sprintf("server=%q,decision=%q", server, decision)
 	c.getOrCreateCounter(c.policyDecisions, policyLabel).Add(1)
+}
+
+// RecordDLP counts n findings of one DLP rule. direction is "argument" or
+// "result"; action is "warn", "redact" or "block". Labels stay bounded: rule
+// ids are the built-in ids plus the custom rule names from the config file,
+// never matched text.
+func (c *Collector) RecordDLP(server, direction, rule, action string, n int) {
+	label := fmt.Sprintf("server=%q,direction=%q,rule=%q,action=%q", server, direction, rule, action)
+	c.getOrCreateCounter(c.dlpFindings, label).Add(int64(n))
 }
 
 // RecordAuthFailure increments the auth failure counter.
@@ -204,6 +215,12 @@ func (c *Collector) Handler() http.HandlerFunc {
 		b.WriteString("# HELP mcpx_tool_calls_total Total tool invocations by outcome.\n")
 		b.WriteString("# TYPE mcpx_tool_calls_total counter\n")
 		c.writeCounterMap(&b, "mcpx_tool_calls_total", c.toolCallsTotal)
+		b.WriteString("\n")
+
+		// DLP findings
+		b.WriteString("# HELP mcpx_dlp_findings_total Secrets and sensitive values found by inspection.dlp, by rule.\n")
+		b.WriteString("# TYPE mcpx_dlp_findings_total counter\n")
+		c.writeCounterMap(&b, "mcpx_dlp_findings_total", c.dlpFindings)
 		b.WriteString("\n")
 
 		// Policy decisions

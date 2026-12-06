@@ -51,6 +51,9 @@ inspection:
   tool_integrity: enforce   # off | warn | enforce - pin tool schemas, block mutation
   filter_tools_list: true   # hide policy-denied tools from tools/list responses
   tools_list_timeout: 30s   # max wait for a tools/list reply once headers arrive (default 30s; 0 or unset = 30s)
+  dlp:                      # opt-in, see "Secret and PII detection" below
+    arguments: block        # off | warn | block
+    results: redact         # off | warn | redact | block
   tool_results: warn        # off | warn | enforce - scan tools/call replies for hidden text and injection phrases
   max_result_scan_bytes: 262144   # largest tools/call reply (or SSE event) that is scanned (default 256 KiB)
 
@@ -172,6 +175,54 @@ servers:
 ```
 
 Certificates and keys are loaded and checked when the config loads. A missing file, a CA file with no certificates, or a key that doesn't match its certificate stops startup or rejects the reload, instead of failing on the first request. Files are read again on every reload, so to rotate a certificate, replace the files and send `SIGHUP`. `insecure_skip_verify: true` turns verification off and is meant for local testing only.
+
+## Secret and PII detection
+
+`inspection.dlp` looks for secrets in what a model sends to a tool and in what a tool sends back. It is off by default and uses fixed patterns only: no model, no network calls.
+
+```yaml
+inspection:
+  dlp:
+    arguments: block         # off | warn | block   (default off)
+    results: redact          # off | warn | redact | block   (default off)
+    builtin: [private_key, jwt, cloud_keys, vcs_tokens]   # the default set
+    custom:
+      - { name: internal-id, regex: "ACME-[0-9]{8}" }
+    allow_tools: [vault_read]    # tools exempt from the check, both directions
+```
+
+| Field | Meaning |
+|---|---|
+| `arguments` | Applies to `tools/call`. `warn` forwards the call and records the finding. `block` refuses it with `403`, the reason code `dlp_argument` and no backend call. There is no `redact` for arguments: changing what the model asked for without telling it is worse than refusing. |
+| `results` | Applies to the reply to a `tools/call`. `warn` records only. `redact` replaces each match with `[REDACTED:<rule>]`. `block` replaces the whole reply with a JSON-RPC error (reason code `dlp_result`): `502` for a reply that was a success, and the backend's own status when it was already an error. |
+| `builtin` | Rule groups. Unset means `private_key`, `jwt`, `cloud_keys`, `vcs_tokens`. `payment_card` and `iban` are opt-in, because a checksum on a long digit string still matches roughly one random number in ten, and more for lists of short numbers. An empty list means no built-in rules. |
+| `custom` | Your own [RE2](https://github.com/google/re2/wiki/Syntax) patterns (linear time, at most 64). `name` is 1 to 64 characters of `a-z`, `0-9`, `_`, `-` and is the rule id in audit, metrics and the redaction marker. A pattern that can match the empty string is refused. |
+| `allow_tools` | Tool names that skip both checks, for a tool whose job is to handle credentials. Matched on the bare tool name, so a tool of that name on any server is exempt. |
+
+Built-in rules:
+
+| Group | Rule id | Matches |
+|---|---|---|
+| `private_key` | `private_key` | A PEM or PGP block whose label ends in `PRIVATE KEY` or `PRIVATE KEY BLOCK` ([RFC 7468](https://www.rfc-editor.org/rfc/rfc7468)); the whole block when it has an END line, otherwise everything after the header |
+| `jwt` | `jwt` | Three dot-separated base64url parts, the first two starting `eyJ` ([RFC 7519](https://www.rfc-editor.org/rfc/rfc7519)) |
+| `cloud_keys` | `aws_access_key_id` | `AKIA` or `ASIA` followed by 16 upper-case letters or digits ([AWS IAM identifiers](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html#identifiers-prefixes)) |
+| `vcs_tokens` | `github_token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_` tokens ([GitHub](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/about-authentication-to-github#githubs-token-formats)) |
+| `vcs_tokens` | `gitlab_token` | `glpat-` tokens ([GitLab](https://docs.gitlab.com/ee/security/tokens/)) |
+| `payment_card` | `payment_card` | 13 to 19 digits, optionally grouped by spaces or dashes, that pass the Luhn check; a longer digit run is not cut up |
+| `iban` | `iban` | An upper-case IBAN of 15 to 34 characters that passes the ISO 13616 mod 97 check |
+
+How it works:
+
+- Strings are checked after JSON decoding, in every string value and object key, so `\u0041`-style escaping does not hide a match. Arguments are checked as a whole (`params`). For results the whole reply is checked, including `content[].text`, `structuredContent` and error messages.
+- Both plain JSON replies and `text/event-stream` replies are checked; a stream is checked one event at a time. Non-text content (images, audio, base64 blobs) is not decoded.
+- With `redact` the reply is rewritten with its key order and duplicate keys kept. A plain JSON reply with no findings is forwarded byte for byte. An event stream is always re-emitted event by event, so line endings become LF and `data:` fields are normalised, and a `data:` line that is not JSON (a keepalive such as `data: ping`) ends the stream with `dlp_uninspectable` when `results` is `block` or `redact`.
+- A request that is not a tool call but opens or resumes a stream (a `GET`) has its JSON and event-stream replies checked the same way. Batches, duplicate or case-variant keys and a byte order mark are refused with `400` while `inspection.dlp` is on, so a request cannot be read one way by the gateway and another by the backend.
+- A reply the gateway cannot read as JSON is refused with the reason code `dlp_uninspectable` when `results` is `block` or `redact`, the same fail-closed rule as the rest of inspection. With `warn` it is forwarded unchecked, which also applies to JSON nested deeper than 10,000 levels. The gateway asks backends for uncompressed replies so it can read them.
+- The response cache stores the body the client received: after `redact`, and never a blocked reply. With `warn`, a cached reply is checked again on each hit so the audit entry still carries the finding.
+- On an SSE stream `block` cannot change the status that was already sent: the stream ends with a JSON-RPC error event instead.
+- Findings are written to the audit entry as `"dlp": {"<rule id>": <count>}` and counted in `mcpx_dlp_findings_total`. The matched text is never logged. See [observability](observability.md).
+
+What it does not catch is listed in the [security model](security-model.md#data-loss-prevention-limits). Cost: reading and rewriting a 1 MiB reply takes about 40 ms with the default groups and about 150 ms with `payment_card` and `iban` on top (one core, Intel Core Ultra 7 155H; see the PR for the benchmark).
 
 ## Rate Limiting
 
