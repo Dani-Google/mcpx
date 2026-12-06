@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+This release adds a GitHub Action that runs `mcpx scan` in CI and shows
+findings in code scanning, with line numbers and help links on each result.
+Policy now fails closed and has global size limits. Release archives are
+signed and ship with SBOMs and build provenance, so you can verify what you
+install.
+
 ### Added
 
 - GitHub Action for `mcpx scan` (`uses: rohitgollarahalli/mcpx@<tag>`, root
@@ -20,8 +28,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `shortDescription` is now its name and the one-line summary moved to
   `fullDescription`. The line is left out when it is ambiguous (a server name
   defined twice in one file).
-  Until v0.3.0 is released, the action's default `version` installs v0.2.0,
-  which lacks line numbers and help links; use `version: source` to get them.
 
 ### Repository
 
@@ -415,5 +421,6 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0

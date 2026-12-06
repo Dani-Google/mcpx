@@ -8,7 +8,7 @@ Security fixes go to the latest release and to `main`. Older releases are not pa
 
 | Version | Supported |
 |---|---|
-| latest release (currently 0.2.x) | yes |
+| latest release (currently 0.3.x) | yes |
 | `main` | yes |
 | older than the latest release | no |
 

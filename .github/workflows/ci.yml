@@ -152,25 +152,9 @@ jobs:
           SARIF: ${{ steps.pass.outputs.sarif-file }}
         run: |
           jq -e '.version == "2.1.0" and (.runs[0].results | length) > 0 and (.runs[0].results[0].locations[0].physicalLocation.region.startLine > 0)' "$SARIF"
-      # The default version is the last release. Until the release after this
-      # change ships, its SARIF has no line numbers; this step makes that gap
-      # visible in the log instead of hiding it.
-      - name: Scan with the default version
-        id: default
-        uses: ./
-        with:
-          paths: examples/scan/mcp.json
-          fail-on: none
-          upload-sarif: "false"
-      - name: Does the default release have line numbers yet?
-        env:
-          SARIF: ${{ steps.default.outputs.sarif-file }}
-        run: |
-          if jq -e '.runs[0].results[0].locations[0].physicalLocation.region.startLine > 0' "$SARIF" >/dev/null; then
-            echo "default version emits line numbers"
-          else
-            echo "::notice::the default mcpx release does not emit line numbers yet (expected until v0.3.0)"
-          fi
+      # The default version input is not exercised here: it names a release
+      # tag, which does not exist while the release PR is open. After tagging,
+      # check it by hand (see the release issue).
       - name: Scan with fail-on high (must fail)
         id: gate
         continue-on-error: true

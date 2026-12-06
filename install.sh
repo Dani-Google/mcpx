@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install.sh | sh
 #
 # Environment:
-#   MCPX_VERSION   release to install, e.g. v0.2.0 (default: latest)
+#   MCPX_VERSION   release to install, e.g. v0.3.0 (default: latest)
 #   INSTALL_DIR    where to put the binary (default: $HOME/.local/bin)
 #   MCPX_BASE_URL  download base for a mirror or testing
 #                  (default: https://github.com/rohitgollarahalli/mcpx/releases/download)
