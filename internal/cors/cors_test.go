@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -288,5 +289,55 @@ func TestPaddedWildcardIsWildcard(t *testing.T) {
 	w, _ := serve(originCfg(" * "), "POST", "https://anything.example")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
+	}
+}
+
+func TestOriginGuard(t *testing.T) {
+	h := OriginGuard(originCfg("https://app.example.com"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	tests := []struct {
+		name   string
+		origin []string
+		want   int
+	}{
+		{"none", nil, 200},
+		{"listed", []string{"https://app.example.com"}, 200},
+		{"other", []string{"https://evil.example"}, 403},
+		{"null", []string{"null"}, 403},
+		{"empty", []string{""}, 403},
+		{"repeated", []string{"https://app.example.com", "https://app.example.com"}, 403},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/health", nil)
+			if tt.origin != nil {
+				r.Header["Origin"] = tt.origin
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tt.want {
+				t.Fatalf("status = %d, want %d", w.Code, tt.want)
+			}
+			if tt.want == 403 && !strings.Contains(w.Body.String(), "origin_not_allowed") {
+				t.Fatalf("body = %s", w.Body.String())
+			}
+			if w.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatal("guard must not add CORS headers")
+			}
+		})
+	}
+}
+
+func TestOriginGuardWildcardIsPassThrough(t *testing.T) {
+	h := OriginGuard(originCfg("*"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	r := httptest.NewRequest(http.MethodGet, "/health", nil)
+	r.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("status = %d", w.Code)
 	}
 }

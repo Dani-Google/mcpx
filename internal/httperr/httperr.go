@@ -22,6 +22,7 @@ const (
 	CodeUpstreamUnavailable = "upstream_unavailable"
 	CodeMisconfigured       = "gateway_misconfigured"
 	CodeOriginNotAllowed    = "origin_not_allowed"
+	CodeHostNotAllowed      = "host_not_allowed"
 )
 
 type envelope struct {

@@ -74,17 +74,46 @@ func DefaultConfig() Config {
 	}
 }
 
-// Middleware returns an http.Handler that wraps the given handler with CORS headers.
-func Middleware(cfg Config, next http.Handler) http.Handler {
-	origins := make(map[string]bool, len(cfg.AllowedOrigins))
-	allowAll := false
-	for _, o := range cfg.AllowedOrigins {
+// originSet returns the normalised allowed origins and whether "*" is listed.
+func originSet(list []string) (origins map[string]bool, allowAll bool) {
+	origins = make(map[string]bool, len(list))
+	for _, o := range list {
 		if strings.TrimSpace(o) == "*" {
-			allowAll = true
-			break
+			return origins, true
 		}
 		origins[normalizeOrigin(o)] = true
 	}
+	return origins, false
+}
+
+// OriginGuard enforces only the Origin rule, for routes that carry no CORS
+// headers (/health, /servers, /metrics): with an explicit list a request
+// whose Origin is not on it gets 403, as in Middleware. With "*" in the list
+// it returns next unchanged.
+func OriginGuard(cfg Config, next http.Handler) http.Handler {
+	origins, allowAll := originSet(cfg.AllowedOrigins)
+	if allowAll {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Origin")
+		if values, ok := r.Header["Origin"]; ok {
+			origin := r.Header.Get("Origin")
+			if len(values) != 1 || origin == "" || !origins[normalizeOrigin(origin)] {
+				if cfg.OnReject != nil {
+					cfg.OnReject(r, strings.Join(values, ", "))
+				}
+				httperr.Write(w, http.StatusForbidden, httperr.CodeOriginNotAllowed, "origin not allowed")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Middleware returns an http.Handler that wraps the given handler with CORS headers.
+func Middleware(cfg Config, next http.Handler) http.Handler {
+	origins, allowAll := originSet(cfg.AllowedOrigins)
 
 	methods := strings.Join(cfg.AllowedMethods, ", ")
 	headers := strings.Join(cfg.AllowedHeaders, ", ")

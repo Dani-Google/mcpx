@@ -785,3 +785,27 @@ func TestMaxRequestBytesLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestAllowedHosts(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "c.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg, err := Load(write("listen: \"127.0.0.1:8080\"\nallowed_hosts: [\"gw.example.com\", \"[::1]:8080\", \"*\"]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.AllowedHosts) != 3 {
+		t.Fatalf("AllowedHosts = %v", cfg.AllowedHosts)
+	}
+	for _, bad := range []string{"http://gw.example.com", "gw.example.com/x", "\"*.example.com\"", "\"\"", "gw:99999"} {
+		_, err := Load(write("allowed_hosts: [" + bad + "]\n"))
+		if err == nil || !strings.Contains(err.Error(), "allowed_hosts") {
+			t.Errorf("entry %s: err = %v", bad, err)
+		}
+	}
+}

@@ -36,6 +36,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"github.com/rohitgollarahalli/mcpx/internal/cors"
 	"github.com/rohitgollarahalli/mcpx/internal/health"
+	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
 	"github.com/rohitgollarahalli/mcpx/internal/metrics"
@@ -185,6 +186,14 @@ func main() {
 		if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
 			cs.Purge()
 		}
+		if newCfg.Listen != initialListen {
+			// The listen address is not applied, so the loopback defaults
+			// of the Host check must follow the address in use.
+			newCfg.Listen = initialListen
+		}
+		if w := rebindingWarning(newCfg); w != "" {
+			slog.Warn(w, "listen", newCfg.Listen)
+		}
 		h, newAudit := buildHandler(newCfg, mc, ts, bm, sm, cs)
 		reloadable.swap(h)
 		// Stop child processes for stdio servers dropped from the config.
@@ -250,7 +259,7 @@ func main() {
 		)
 	}
 
-	if w := openOriginWarning(cfg); w != "" {
+	if w := rebindingWarning(cfg); w != "" {
 		slog.Warn(w, "listen", cfg.Listen)
 	}
 
@@ -403,20 +412,50 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 
 	handler = metricsMiddleware(mc, handler)
 
-	// An Origin that is not on an explicit allowed_origins list is refused
-	// with 403 (MCP Streamable HTTP: servers MUST validate Origin). It is
-	// audit-logged here because the request never reaches the gateway.
-	rejectOrigin := func(r *http.Request, origin string) {
+	// A refused request never reaches the metrics middleware above, so it is
+	// counted here, and audit-logged because it never reaches the gateway.
+	//
+	// Refusals happen before auth, so the metric labels must not be
+	// client-chosen: the server label is a configured name (else "unknown")
+	// and the method a standard one (else "OTHER"), or an unauthenticated
+	// client could create unbounded series.
+	configured := make(map[string]bool, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		configured[srv.Name] = true
+	}
+	refused := func(r *http.Request, reason string) {
+		server := "unknown"
+		if strings.HasPrefix(r.URL.Path, "/mcp/") {
+			if name := extractServerName(r.URL.Path); configured[name] {
+				server = name
+			}
+		}
+		method := "OTHER"
+		switch r.Method {
+		case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete,
+			http.MethodHead, http.MethodOptions, http.MethodPatch:
+			method = r.Method
+		}
+		mc.RecordRequest(server, method, http.StatusForbidden, 0)
 		al.Log(audit.Entry{
 			Timestamp:  time.Now().UTC(),
-			Server:     strings.SplitN(strings.TrimPrefix(r.URL.Path, "/mcp/"), "/", 2)[0],
+			Server:     server,
 			Method:     r.Method,
 			ClientIP:   r.RemoteAddr,
 			Allowed:    false,
-			Reason:     originRejectReason(origin),
+			Reason:     reason,
 			StatusCode: http.StatusForbidden,
 		})
 	}
+
+	// An Origin that is not on an explicit allowed_origins list is refused
+	// with 403 (MCP Streamable HTTP: servers MUST validate Origin).
+	rejectOrigin := func(r *http.Request, origin string) {
+		refused(r, originRejectReason(origin))
+	}
+	// /health, /servers, /metrics and the metadata route get the Origin check
+	// but no CORS headers, so a web page cannot read them cross-origin.
+	statusRoute := func(h http.Handler) http.Handler { return h }
 	if cfg.CORS != nil && cfg.CORS.Enabled {
 		corsCfg := cors.Config{
 			AllowedOrigins: cfg.CORS.AllowedOrigins,
@@ -426,25 +465,33 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 			OnReject:       rejectOrigin,
 		}
 		handler = cors.Middleware(corsCfg, handler)
+		statusRoute = func(h http.Handler) http.Handler { return cors.OriginGuard(corsCfg, h) }
 	} else {
 		handler = cors.Middleware(cors.DefaultConfig(), handler)
 	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/", handler)
-	mux.HandleFunc("/health", checker.Handler())
-	mux.HandleFunc("/servers", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/health", statusRoute(checker.Handler()))
+	mux.Handle("/servers", statusRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serversHandler(w, r, cfg)
-	})
-	mux.HandleFunc("/metrics", mc.Handler())
+	})))
+	mux.Handle("/metrics", statusRoute(mc.Handler()))
 
 	// When acting as an OAuth 2.1 resource server, publish RFC 9728 Protected
 	// Resource Metadata so clients can discover the authorization server.
 	if cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type == "oauth" && cfg.Auth.OAuth != nil {
-		mux.HandleFunc(auth.MetadataPath, auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth))
+		mux.Handle(auth.MetadataPath, statusRoute(auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth)))
 	}
 
-	return middleware.RequestID(mux), al
+	// The Host check wraps every route, whether or not the request has an
+	// Origin: after a DNS rebind the browser may omit Origin, but Host is
+	// always the attacker's domain.
+	guarded := hostcheck.Middleware(hostMatcher(cfg), func(r *http.Request, host string) {
+		refused(r, hostRejectReason(host))
+	}, mux)
+
+	return middleware.RequestID(guarded), al
 }
 
 // originRejectReason is the audit reason for a request refused because of its
@@ -460,37 +507,53 @@ func originRejectReason(origin string) string {
 	return fmt.Sprintf("%s: Origin %q is not in cors.allowed_origins", httperr.CodeOriginNotAllowed, origin)
 }
 
-// openOriginWarning returns a startup warning when the gateway listens on a
-// loopback address, answers any Origin (cors off, or allowed_origins has "*")
-// and has no authentication. In that setup a web page can reach the gateway
-// through DNS rebinding and act on it. It returns "" when there is nothing to
-// warn about.
-func openOriginWarning(cfg *config.Config) string {
+// hostMatcher builds the Host allow list: allowed_hosts when set, else the
+// loopback names when the gateway listens on loopback, else no check.
+func hostMatcher(cfg *config.Config) *hostcheck.Matcher {
+	list := cfg.AllowedHosts
+	if len(list) == 0 {
+		list = hostcheck.DefaultsFor(cfg.Listen)
+	}
+	m, err := hostcheck.New(list)
+	if err != nil {
+		// Validate already accepted allowed_hosts and the defaults are fixed,
+		// so this is unreachable; fall back to localhost only, not allow-all.
+		slog.Error("invalid allowed_hosts", "error", err)
+		m, _ = hostcheck.New([]string{"localhost"})
+	}
+	return m
+}
+
+// hostRejectReason is the audit reason for a request refused because of its
+// Host header. The value is client-controlled, so it is length-capped.
+func hostRejectReason(host string) string {
+	const maxLen = 200
+	if len(host) > maxLen {
+		host = host[:maxLen] + "..."
+	}
+	return fmt.Sprintf("%s: Host %q is not in allowed_hosts", httperr.CodeHostNotAllowed, host)
+}
+
+// rebindingWarning returns a warning when a web page can reach an
+// unauthenticated gateway through DNS rebinding: auth is off, the Host check
+// is not active, and the gateway listens on loopback (allowed_hosts has "*")
+// or on all interfaces. It returns "" when there is nothing to warn about.
+func rebindingWarning(cfg *config.Config) string {
 	if cfg.Auth != nil && cfg.Auth.Enabled {
 		return ""
 	}
-	if cfg.CORS != nil && cfg.CORS.Enabled {
-		open := false
-		for _, o := range cfg.CORS.AllowedOrigins {
-			if strings.TrimSpace(o) == "*" {
-				open = true
-			}
-		}
-		if !open {
-			return ""
-		}
+	if hostMatcher(cfg).Active() {
+		return ""
 	}
 	host, _, err := net.SplitHostPort(cfg.Listen)
 	if err != nil {
 		return ""
 	}
-	if !strings.EqualFold(host, "localhost") {
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
-			return ""
-		}
+	ip := net.ParseIP(host)
+	if host != "" && !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback() && !ip.IsUnspecified()) {
+		return ""
 	}
-	return "gateway listens on loopback with auth off and accepts any Origin; a web page can reach it through DNS rebinding. Set cors.enabled with an explicit cors.allowed_origins list, or enable auth"
+	return "gateway has auth off and no Host check, so a web page can reach it through DNS rebinding. Set allowed_hosts to the names clients use (or enable auth)"
 }
 
 // reloadableHandler is an http.Handler that forwards every request to

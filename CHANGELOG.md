@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `allowed_hosts` (next to `listen`): the `Host` header values the gateway
+  answers, matched case-insensitively and port-aware (`gw.example.com`,
+  `gw.example.com:8443`, `127.0.0.1`, `[::1]`; no port means any port).
+  Anything else gets `403`, reason `host_not_allowed`, on every route. It is
+  the guard against DNS rebinding for requests that carry no `Origin`.
+  `X-Forwarded-Host` and similar headers are never trusted. See Changed for
+  the loopback default.
 - `inspection.dlp` finds secrets and card or bank numbers in `tools/call`
   arguments and in tool results, with fixed patterns only (private keys, JWTs,
   AWS access key ids, GitHub and GitLab tokens, and opt-in Luhn-checked cards
@@ -55,6 +62,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking for loopback gateways reached under another name:** when `listen`
+  is a loopback address (`127.0.0.1:...`, `[::1]:...`, `localhost:...`) and
+  `allowed_hosts` is not set, a request whose `Host` header is not
+  `localhost`, `127.0.0.1` or `[::1]` (any port) now gets `403` with reason
+  code `host_not_allowed`, an audit entry and a count in the HTTP metrics.
+  This closes the DNS-rebinding gap the `Origin` check leaves, because a
+  rebound page can leave `Origin` off a GET but cannot hide the attacker's
+  domain in `Host`. Normal local use (`curl localhost:8080`, an MCP client
+  pointed at `http://127.0.0.1:8080`) is unaffected. It does break a loopback
+  gateway behind a reverse proxy that forwards the public `Host` (nginx
+  `proxy_set_header Host $host`), or reached by a container or host alias such
+  as `host.docker.internal`. Fix: list those names in `allowed_hosts`, or set
+  `allowed_hosts: ["*"]` to keep the old behaviour. A gateway that listens on
+  `:8080` or a non-loopback address with no list is unchanged.
+- The `Origin` check (explicit `cors.allowed_origins` list) now also covers
+  `/health`, `/servers`, `/metrics` and the OAuth metadata route, not only
+  `/mcp/`. A monitoring scraper that sends an `Origin` header not on the list
+  now gets `403` there; scrapers normally send none.
+- Requests refused for their `Origin` or `Host` are now counted in the HTTP
+  metrics (`mcpx_requests_total`, status class `4xx`), not only audit-logged.
+- The DNS-rebinding startup warning now describes the Host check, also fires
+  for `:8080`-style listen addresses (all interfaces), and is logged again on
+  every config reload.
 - **Breaking for browser setups with an explicit `cors.allowed_origins` list:**
   a request whose `Origin` header is not on the list now gets `403` with the
   usual JSON error (reason code `origin_not_allowed`) for every method,

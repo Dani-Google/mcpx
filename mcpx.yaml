@@ -3,6 +3,12 @@
 
 listen: ":8080"
 
+# Host header allow list (DNS-rebinding guard). Optional. On a loopback
+# listen address the default is localhost, 127.0.0.1 and [::1]; elsewhere
+# any Host. A name without a port matches any port; "*" allows any host.
+# allowed_hosts:
+#   - gw.example.com
+
 # Backend MCP servers to proxy
 servers:
   - name: filesystem

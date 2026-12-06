@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/egress"
+	"github.com/rohitgollarahalli/mcpx/internal/hostcheck"
 	"github.com/rohitgollarahalli/mcpx/internal/openapi"
 	"golang.org/x/net/idna"
 	"gopkg.in/yaml.v3"
@@ -47,14 +48,19 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 
 // Config is the top-level gateway configuration.
 type Config struct {
-	Listen     string                  `yaml:"listen"`
-	Servers    []ServerConfig          `yaml:"servers"`
-	Auth       *AuthConfig             `yaml:"auth"`
-	Audit      *AuditConfig            `yaml:"audit"`
-	RateLimit  *RateLimitConfig        `yaml:"rate_limit"`
-	CORS       *CORSConfig             `yaml:"cors"`
-	Inspection *InspectionConfig       `yaml:"inspection"`
-	Clients    map[string]ClientConfig `yaml:"clients"` // per-client policy overrides, keyed by client name
+	Listen string `yaml:"listen"`
+	// AllowedHosts lists the Host header values the gateway answers, as a
+	// guard against DNS rebinding. Empty: on a loopback listen address the
+	// gateway allows localhost, 127.0.0.1 and [::1]; elsewhere any Host. "*"
+	// allows any Host. See internal/hostcheck for the entry forms.
+	AllowedHosts []string                `yaml:"allowed_hosts"`
+	Servers      []ServerConfig          `yaml:"servers"`
+	Auth         *AuthConfig             `yaml:"auth"`
+	Audit        *AuditConfig            `yaml:"audit"`
+	RateLimit    *RateLimitConfig        `yaml:"rate_limit"`
+	CORS         *CORSConfig             `yaml:"cors"`
+	Inspection   *InspectionConfig       `yaml:"inspection"`
+	Clients      map[string]ClientConfig `yaml:"clients"` // per-client policy overrides, keyed by client name
 	// CircuitBreaker fails fast per backend after repeated upstream failures.
 	// Settings are read once at startup (like inspection.tool_integrity) so
 	// breaker state survives config hot-reloads; changing them needs a restart.
@@ -883,6 +889,9 @@ func (c *Config) LoadStarted() time.Time { return c.loadStarted }
 func (c *Config) Validate() error {
 	if c.Listen == "" {
 		return fmt.Errorf("listen address is required")
+	}
+	if _, err := hostcheck.New(c.AllowedHosts); err != nil {
+		return fmt.Errorf("allowed_hosts: %w", err)
 	}
 
 	for i, srv := range c.Servers {

@@ -271,9 +271,31 @@ The MCP Streamable HTTP transport says servers "MUST validate the `Origin` heade
 - A browser also sends `Origin` on same-origin POSTs, so a page served by the gateway itself must have its own origin on the list too.
 - An empty list (`enabled: true` with no `allowed_origins`) refuses every request that has an `Origin`.
 
-Limits: the check runs on `/mcp/` only, not on `/health`, `/servers` or `/metrics`. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind, so it is one layer, not a full defence. Keep auth on, bind to loopback, and keep the status routes off untrusted networks. Refused requests are written to the audit log (when audit is on) but are not counted in the HTTP metrics.
+The check also runs on `/health`, `/servers`, `/metrics` and the OAuth metadata route, which send no CORS headers. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind. The [Host check](#host-check-dns-rebinding) below covers those. Refused requests are written to the audit log (when audit is on) and counted in the HTTP metrics (`mcpx_requests_total`, status `4xx`).
 
-The default stays `*`, so a gateway on `localhost` with auth off can still be reached by a web page through DNS rebinding. mcpx logs a warning at startup (not on config reload) when it listens on a loopback address, accepts any origin and has no auth. Fix it by listing your origins, or by enabling auth.
+The default stays `*`. That is fine for rebinding on loopback because of the Host check below.
+
+### Host check (DNS rebinding)
+
+After a successful DNS rebind a browser treats the attacker's page as same-origin with the gateway and may leave `Origin` off a GET, so the Origin check does not see it. The `Host` header still names the attacker's domain, so mcpx checks it as well. The MCP spec does not require a Host check; its Streamable HTTP security notes ask for Origin validation, say servers should bind to localhost when running locally, and say they should authenticate all connections ([spec 2026-07-28, Security & Endpoint](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#security-endpoint)). The Host check is an extra layer on top of those.
+
+```yaml
+listen: "127.0.0.1:8080"
+allowed_hosts:                 # optional
+  - gw.example.com             # any port
+  - "localhost:8080"           # this port only
+  - "[::1]"                    # IPv6 literal, brackets optional in this file
+```
+
+- A request whose `Host` is not on the list gets `403` and `{"error":{"code":"host_not_allowed","message":"host not allowed"}}` on every route, before anything else runs. It is written to the audit log (`allowed: false`, `status_code: 403`, reason starting `host_not_allowed`) and counted in the HTTP metrics.
+- Matching ignores case and a trailing dot. An entry without a port matches that host on any port; an entry with a port matches only that port, and a `Host` with no port counts as 80 or 443. Entries are host names or IPs only: no scheme, path, or wildcard such as `*.example.com` (a config with one fails to load). `"*"` allows every host. IPv6 forms are compared as addresses, so `::1` and `[0:0:0:0:0:0:0:1]` match.
+- **Default:** with no `allowed_hosts`, a gateway that listens on a loopback address (`127.0.0.1`, `::1`, another loopback IP, or `localhost`) allows `localhost`, `127.0.0.1` and `[::1]` (and its own listen IP) on any port. A gateway listening on `:8080`, `0.0.0.0` or any other address has no Host check unless you set the list.
+- Only the request's own `Host` is used. For an absolute-form request line (`GET http://x/ HTTP/1.1`) that is the host in the request line, as RFC 9112 requires. `X-Forwarded-Host`, `Forwarded` and similar headers are client-controlled and are ignored.
+- Behind a reverse proxy, list the name the proxy forwards: nginx with `proxy_set_header Host $host` sends the public name, so add it; with the nginx default the proxy sends `127.0.0.1:8080` (the upstream), which the loopback default already allows. If you cannot list the names, set `allowed_hosts: ["*"]` and rely on auth.
+- Reloading (`SIGHUP`, `-watch`) applies a changed list. The listen address does not change on reload, so the loopback default follows the address the process started with.
+- mcpx logs a warning at startup and on every reload when auth is off and no Host check is active (loopback with `allowed_hosts: ["*"]`, or a gateway on all interfaces with no list).
+
+Limits: this stops a browser that was rebound to your gateway. It does not replace auth: any local process, or anyone who can reach the port and set a `Host` header, still passes. Keep auth on for anything beyond a single-user local setup.
 
 ## Multi-Server Routing
 

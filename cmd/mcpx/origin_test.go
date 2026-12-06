@@ -1,38 +1,207 @@
 package main
 
 import (
+	"bufio"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/integrity"
+	"github.com/rohitgollarahalli/mcpx/internal/metrics"
+	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 )
 
-func TestOpenOriginWarning(t *testing.T) {
+func TestRebindingWarning(t *testing.T) {
 	authOn := &config.AuthConfig{Enabled: true}
-	corsList := &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}}
-	corsStar := &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"*"}}
 	tests := []struct {
 		name string
 		cfg  config.Config
 		warn bool
 	}{
-		{"loopback, no cors, no auth", config.Config{Listen: "127.0.0.1:8080"}, true},
-		{"localhost name", config.Config{Listen: "localhost:8080"}, true},
-		{"ipv6 loopback", config.Config{Listen: "[::1]:8080"}, true},
-		{"loopback, star list, no auth", config.Config{Listen: "127.0.0.1:8080", CORS: corsStar}, true},
-		{"loopback, explicit list", config.Config{Listen: "127.0.0.1:8080", CORS: corsList}, false},
-		{"loopback, auth on", config.Config{Listen: "127.0.0.1:8080", Auth: authOn}, false},
-		{"all interfaces", config.Config{Listen: ":8080"}, false},
-		{"public address", config.Config{Listen: "10.0.0.5:8080"}, false},
+		{"loopback, default host check", config.Config{Listen: "127.0.0.1:8080"}, false},
+		{"loopback, explicit hosts", config.Config{Listen: "127.0.0.1:8080", AllowedHosts: []string{"localhost"}}, false},
+		{"loopback, hosts *", config.Config{Listen: "127.0.0.1:8080", AllowedHosts: []string{"*"}}, true},
+		{"loopback, hosts * and auth", config.Config{Listen: "127.0.0.1:8080", AllowedHosts: []string{"*"}, Auth: authOn}, false},
+		{"all interfaces, no hosts", config.Config{Listen: ":8080"}, true},
+		{"0.0.0.0, no hosts", config.Config{Listen: "0.0.0.0:8080"}, true},
+		{"all interfaces, hosts set", config.Config{Listen: ":8080", AllowedHosts: []string{"gw.example.com"}}, false},
+		{"all interfaces, auth on", config.Config{Listen: ":8080", Auth: authOn}, false},
+		{"public address, no hosts", config.Config{Listen: "10.0.0.5:8080"}, false},
 		{"unparsable", config.Config{Listen: "nonsense"}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := openOriginWarning(&tt.cfg)
+			got := rebindingWarning(&tt.cfg)
 			if (got != "") != tt.warn {
 				t.Fatalf("warning = %q, want warn=%v", got, tt.warn)
 			}
+			if got != "" && !strings.Contains(got, "allowed_hosts") {
+				t.Errorf("warning does not mention allowed_hosts: %q", got)
+			}
 		})
+	}
+}
+
+func TestHostMatcher(t *testing.T) {
+	tests := []struct {
+		name   string
+		listen string
+		hosts  []string
+		host   string
+		want   bool
+	}{
+		{"loopback default allows localhost", "127.0.0.1:8080", nil, "localhost:8080", true},
+		{"loopback default allows 127.0.0.1", "127.0.0.1:8080", nil, "127.0.0.1:8080", true},
+		{"loopback default allows [::1]", "127.0.0.1:8080", nil, "[::1]:8080", true},
+		{"loopback default refuses attacker", "127.0.0.1:8080", nil, "attacker.example:8080", false},
+		{"explicit list replaces defaults", "127.0.0.1:8080", []string{"gw.example.com"}, "localhost", false},
+		{"explicit list allows its host", "127.0.0.1:8080", []string{"gw.example.com"}, "gw.example.com", true},
+		{"non-loopback, no list: unchanged", ":8080", nil, "attacker.example", true},
+		{"non-loopback, list set", ":8080", []string{"gw.example.com"}, "attacker.example", false},
+		{"opt out", "127.0.0.1:8080", []string{"*"}, "attacker.example", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := hostMatcher(&config.Config{Listen: tt.listen, AllowedHosts: tt.hosts})
+			if got := m.Allows(tt.host); got != tt.want {
+				t.Fatalf("Allows(%q) = %v, want %v", tt.host, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHostRejectReason(t *testing.T) {
+	if got := hostRejectReason("evil.example"); !strings.HasPrefix(got, "host_not_allowed: ") || !strings.Contains(got, `"evil.example"`) {
+		t.Errorf("reason = %q", got)
+	}
+	if got := hostRejectReason(strings.Repeat("a", 5000)); len(got) > 300 {
+		t.Errorf("reason not capped: %d bytes", len(got))
+	}
+}
+
+func testHandler(t *testing.T, cfg *config.Config) (http.Handler, *metrics.Collector) {
+	t.Helper()
+	mc := metrics.New()
+	sm := stdio.NewManager()
+	h, al := buildHandler(cfg, mc, integrity.NewStore(integrity.ModeOff), nil, sm, nil)
+	t.Cleanup(func() { _ = al.Close() })
+	return h, mc
+}
+
+func get(h http.Handler, path, host string, hdr map[string]string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r.Host = host
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestHostCheckOnEveryRoute(t *testing.T) {
+	h, _ := testHandler(t, &config.Config{Listen: "127.0.0.1:8080"})
+	for _, path := range []string{"/health", "/servers", "/metrics", "/mcp/x", "/.well-known/oauth-protected-resource"} {
+		w := get(h, path, "attacker.example:8080", nil)
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"code":"host_not_allowed"`) {
+			t.Errorf("%s with bad Host: %d %s", path, w.Code, w.Body.String())
+		}
+		// X-Forwarded-Host must not rescue a bad Host.
+		w = get(h, path, "attacker.example", map[string]string{"X-Forwarded-Host": "localhost"})
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s: X-Forwarded-Host trusted: %d", path, w.Code)
+		}
+	}
+	for _, host := range []string{"localhost:8080", "127.0.0.1:8080", "[::1]:8080", "LOCALHOST"} {
+		if w := get(h, "/health", host, nil); w.Code != http.StatusOK {
+			t.Errorf("/health with Host %q: %d", host, w.Code)
+		}
+	}
+	// Refused requests are counted in the HTTP metrics.
+	w := get(h, "/metrics", "localhost", nil)
+	if !strings.Contains(w.Body.String(), `status_code="4xx"`) {
+		t.Errorf("refused requests not counted in metrics:\n%s", w.Body.String())
+	}
+}
+
+func TestRefusalMetricLabelsAreBounded(t *testing.T) {
+	cfg := &config.Config{Listen: "127.0.0.1:8080", Servers: []config.ServerConfig{{Name: "real", URL: "http://127.0.0.1:1", Transport: "http"}}}
+	h, _ := testHandler(t, cfg)
+	for i := 0; i < 20; i++ {
+		get(h, fmt.Sprintf("/mcp/random-%d/x", i), "attacker.example", nil)
+	}
+	r := httptest.NewRequest("BREW", "/mcp/real/x", nil)
+	r.Host = "attacker.example"
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	body := get(h, "/metrics", "localhost", nil).Body.String()
+	if strings.Contains(body, "random-") {
+		t.Fatalf("client-chosen server name leaked into metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `method="OTHER"`) || !strings.Contains(body, `server="unknown"`) {
+		t.Fatalf("expected bounded labels:\n%s", body)
+	}
+}
+
+func TestOriginCheckOnStatusRoutes(t *testing.T) {
+	cfg := &config.Config{
+		Listen: ":8080",
+		CORS:   &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
+	}
+	h, _ := testHandler(t, cfg)
+	for _, path := range []string{"/health", "/servers", "/metrics"} {
+		if w := get(h, path, "gw", map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "origin_not_allowed") {
+			t.Errorf("%s with bad Origin: %d %s", path, w.Code, w.Body.String())
+		}
+		if w := get(h, path, "gw", map[string]string{"Origin": "https://app.example.com"}); w.Code != http.StatusOK {
+			t.Errorf("%s with good Origin: %d", path, w.Code)
+		}
+		if w := get(h, path, "gw", nil); w.Code != http.StatusOK {
+			t.Errorf("%s without Origin: %d", path, w.Code)
+		}
+	}
+}
+
+func TestNonLoopbackNoListUnchanged(t *testing.T) {
+	h, _ := testHandler(t, &config.Config{Listen: ":8080"})
+	if w := get(h, "/health", "anything.example", nil); w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestAbsoluteFormTargetUsesItsAuthority(t *testing.T) {
+	h, _ := testHandler(t, &config.Config{Listen: "127.0.0.1:8080"})
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Absolute-form target naming localhost, Host header naming the attacker:
+	// RFC 9112 says the target wins, and Go does the same.
+	fmt.Fprint(conn, "GET http://localhost/health HTTP/1.1\r\nHost: attacker.example\r\nConnection: close\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("absolute-form localhost: %d", resp.StatusCode)
+	}
+	conn2, _ := net.Dial("tcp", srv.Listener.Addr().String())
+	defer conn2.Close()
+	fmt.Fprint(conn2, "GET http://attacker.example/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+	resp2, err := http.ReadResponse(bufio.NewReader(conn2), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("absolute-form attacker: %d", resp2.StatusCode)
 	}
 }
 
@@ -45,5 +214,24 @@ func TestOriginRejectReason(t *testing.T) {
 	}
 	if got := originRejectReason(strings.Repeat("a", 5000)); len(got) > 300 {
 		t.Errorf("reason not capped: %d bytes", len(got))
+	}
+}
+
+func TestOAuthMetadataRouteIsGuarded(t *testing.T) {
+	cfg := &config.Config{
+		Listen: "127.0.0.1:8080",
+		Auth:   &config.AuthConfig{Enabled: true, Type: "oauth", OAuth: &config.OAuthConfig{Resource: "https://gw.example.com"}},
+		CORS:   &config.CORSConfig{Enabled: true, AllowedOrigins: []string{"https://app.example.com"}},
+	}
+	h, _ := testHandler(t, cfg)
+	path := "/.well-known/oauth-protected-resource"
+	if w := get(h, path, "localhost", nil); w.Code != http.StatusOK {
+		t.Fatalf("good host: %d %s", w.Code, w.Body.String())
+	}
+	if w := get(h, path, "attacker.example", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("bad host: %d", w.Code)
+	}
+	if w := get(h, path, "localhost", map[string]string{"Origin": "https://evil.example"}); w.Code != http.StatusForbidden {
+		t.Fatalf("bad origin: %d", w.Code)
 	}
 }
