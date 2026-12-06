@@ -33,6 +33,7 @@ One YAML file per area. Each file holds a top-level `cases:` list.
   client_policies:                # optional: client name -> override policy for this server
     alice: {read_only: true}
   inspection: true                # optional, default false: gateway inspection is on
+  both_modes: true                # optional: run twice, inspection off and on, with the same expectation
   request: {body: "..."}          # the exact request body, see below
   expect: {decision: deny, code: tool_denied}
 ```
@@ -116,11 +117,11 @@ Decision `reject`:
 | --- | --- | --- |
 | `batch_unsupported` | body is a JSON array | -32600 |
 | `invalid_utf8` | body is not valid UTF-8 | -32700 |
-| `byte_order_mark` | body starts with a BOM (inspection only; otherwise `invalid_json`) | -32700 |
+| `byte_order_mark` | body starts with a BOM | -32700 |
 | `invalid_json` | not exactly one valid JSON value: syntax error, trailing data, or non-JSON whitespace (anything but space, tab, CR, LF) around it | -32700 |
 | `invalid_message` | valid JSON that is not a readable JSON-RPC message (wrong-typed `jsonrpc`, `method` or `id`, not an object) | -32600 |
 | `ambiguous_keys` | duplicate or case-variant top-level `jsonrpc`, `id`, `method` or `params` (with inspection, a duplicate at any depth) | -32600 |
-| `invalid_id` | inspection only: `id` is null, or is a number that fails any of these: at most 64 raw characters, exponent between -400 and 400, a finite float64, parses exactly as a rational number (Go `big.Rat`); strings are always fine | -32600 |
+| `invalid_id` | `id` is null, or is not a string or number, or is a number that fails any of these: at most 64 raw characters, exponent between -400 and 400, a finite float64, parses exactly as a rational number (Go `big.Rat`); strings are always fine | -32600 |
 | `ambiguous_params` | `tools/call` params with duplicate or case-variant `name` or `arguments`, or a duplicate key at any depth | -32602 |
 | `invalid_tool_call` | `tools/call` params missing, wrong-typed, or with an empty or missing `name` | -32602 |
 
@@ -177,10 +178,18 @@ leading or trailing whitespace or any control character (U+0000 to U+001F,
 U+007F), such as `"tools/call "`. Duplicate `method` keys are refused as
 `ambiguous_keys` first, so a non-string value cannot hide in either position.
 
-Without inspection the gateway also reads `id` and a few other fields more
-loosely than with it. Same body, different reason code or decision: see
-#71. Until that is settled, every such case carries an explicit `inspection`
-flag, and an implementation must support both modes.
+Since #71 both modes agree on the envelope: BOM, batch, UTF-8, trailing data,
+top-level duplicate and case-variant keys, `id`, `jsonrpc` and `method` types,
+and duplicates inside `tools/call` params give the same decision and code, and
+the vectors for them carry `both_modes: true`. The only differences left, each
+pinned by a vector with an explicit `inspection` flag:
+
+- A body with no `method` key (`{}`, `null`, an empty body, a response with no
+  `result` or `error`) passes with only a policy; `1`, `"x"` and `true` are
+  refused in both modes; inspection refuses it
+  as `invalid_message`.
+- A duplicate key outside the top level and `tools/call` params is refused
+  (`ambiguous_keys`) only with inspection.
 
 ## Adding a case
 

@@ -491,6 +491,8 @@ func safeRPCID(body []byte) json.RawMessage {
 func validRequestID(raw []byte) bool {
 	switch {
 	case raw[0] == '"' || string(raw) == "null":
+		// null is accepted here only for safeRPCID, which echoes a null id in
+		// a rejection; screenMessage refuses a null id before it gets here.
 		return json.Valid(raw)
 	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
 		if _, err := strconv.ParseFloat(string(raw), 64); err != nil {
@@ -518,18 +520,44 @@ func ambiguousToolCallParams(params json.RawMessage) bool {
 }
 
 // ambiguousRequest returns why a request body is refused while inspection is
-// on, with the JSON-RPC error code to use, or "". Policy and inspection read
-// the body with Go's JSON decoder. A body Go rejects (or reads differently)
-// but a lenient backend accepts would skip them as "not MCP" or carry a call
-// the policy never saw, so every non-empty body must be exactly one
-// JSON-RPC message that parses strictly:
-//   - no BOM, no trailing data, valid UTF-8, no duplicate keys at any depth;
-//   - not a batch: MCP removed batching in the 2025-06-18 revision;
-//   - top-level jsonrpc, id, method and params keys match exactly (not "Method");
-//   - id is a string, a number that fits a float64, or null/absent;
-//   - a request has a string method; a client response has result or error;
-//   - tools/call params parse.
+// on, with the JSON-RPC error code to use, or "". It is the strict form of
+// screenMessage: every non-empty body must be exactly one JSON-RPC message.
 func ambiguousRequest(body []byte) (string, policy.Code, int) {
+	return screenMessage(body, true)
+}
+
+// policyAmbiguousRequest is the form of screenMessage applied when a policy is
+// configured and inspection is off. It returns why the body is refused, with
+// its reason code and the JSON-RPC error code, or "".
+//
+// It is deliberately narrower than ambiguousRequest in two ways, both of
+// which leave policy nothing to misread: a body with no method key at all
+// (an empty body, null, {}, a client response without result or error) is
+// passed through; duplicate keys are only refused at the top level here and in
+// tools/call params by screen (ambiguous_params), not elsewhere in the message.
+func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
+	return screenMessage(body, false)
+}
+
+// screenMessage decides whether body is a JSON-RPC message the gateway can
+// read exactly as a backend would. Policy and inspection read the body with
+// Go's JSON decoder. A body Go rejects (or reads differently) but a lenient
+// backend accepts would skip them as "not MCP" or carry a call the policy
+// never saw. The checks, and the reason code for each defect, are the same
+// whether or not inspection is on (#71); strict adds only the checks listed
+// below.
+//
+//   - no BOM, no trailing data, valid JSON, valid UTF-8, not a batch (MCP
+//     removed batching in the 2025-06-18 revision);
+//   - top-level jsonrpc, id, method and params keys match exactly;
+//   - id is a string or a number that validRequestID accepts; null is refused;
+//   - jsonrpc, method and the other typed fields decode, and a method key
+//     holds a valid method string (mcp.ValidMethod).
+//
+// strict also refuses a duplicate key at any depth, a body that is not an
+// object, and an object with no method, result or error. Without strict a
+// body with no method key passes, because it names nothing to run.
+func screenMessage(body []byte, strict bool) (string, policy.Code, int) {
 	const parseErr, invalid = -32700, -32600
 	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
 		return "request body starts with a byte order mark", policy.CodeByteOrderMark, parseErr
@@ -544,8 +572,17 @@ func ambiguousRequest(body []byte) (string, policy.Code, int) {
 	if !utf8.Valid(t) {
 		return "request body is not valid UTF-8", policy.CodeInvalidUTF8, parseErr
 	}
+	if !json.Valid(t) {
+		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, parseErr
+	}
 	if t[0] != '{' {
-		return "request is not a JSON-RPC message object", policy.CodeInvalidMessage, invalid
+		// Valid JSON that is not an object. Without strict, null reads as no
+		// request and passes; a string, number or boolean cannot be decoded as
+		// one and is refused.
+		if strict || string(t) != "null" {
+			return "request is not a JSON-RPC message object", policy.CodeInvalidMessage, invalid
+		}
+		return "", "", 0
 	}
 	dec := json.NewDecoder(bytes.NewReader(t))
 	var msg struct {
@@ -560,78 +597,34 @@ func ambiguousRequest(body []byte) (string, policy.Code, int) {
 	if _, err := dec.Token(); err != io.EOF {
 		return "request body has data after the JSON-RPC message", policy.CodeInvalidJSON, parseErr
 	}
-	if mcp.CheckNoDuplicateKeys(t) != nil || mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
 		return "request has duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 	}
 	if id := bytes.TrimSpace(msg.ID); string(id) == "null" {
 		return "request id must not be null", policy.CodeInvalidID, invalid
 	} else if len(id) > 0 && !validRequestID(id) {
-		return "request id must be a string, null, or a number of at most 64 characters that fits a float64", policy.CodeInvalidID, invalid
-	}
-	if len(msg.Method) == 0 {
-		if len(msg.Result) == 0 && len(msg.Error) == 0 {
-			return "message has no method, result or error", policy.CodeInvalidMessage, invalid
-		}
-		return "", "", 0
+		return "request id must be a string or a number of at most 64 characters that fits a float64", policy.CodeInvalidID, invalid
 	}
 	req, err := mcp.ParseRequest(t)
-	if err != nil || req == nil || !mcp.ValidMethod(req.Method) {
+	if err != nil {
+		return "request is not a valid JSON-RPC message: " + err.Error(), policy.CodeInvalidMessage, invalid
+	}
+	if len(msg.Method) == 0 {
+		if strict && len(msg.Result) == 0 && len(msg.Error) == 0 {
+			return "message has no method, result or error", policy.CodeInvalidMessage, invalid
+		}
+	} else if !methodKeyIsString(t) {
+		// "method": null and "" read as no method, so the body would skip
+		// policy as "not MCP" while a lenient backend may read the key
+		// differently (#70).
 		return "request method is not a non-empty string without surrounding whitespace or control characters", policy.CodeInvalidMessage, invalid
 	}
-	if req.Method == mcp.MethodToolsCall {
-		if reason := unusableToolCall(req); reason != "" {
-			return reason, policy.CodeInvalidToolCall, -32602
+	if strict && mcp.CheckNoDuplicateKeys(t) != nil {
+		// A duplicate inside tools/call params is reported as such by screen
+		// (ambiguous_params), in both modes.
+		if req == nil || req.Method != mcp.MethodToolsCall || !ambiguousToolCallParams(req.Params) {
+			return "request has duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
 		}
-	}
-	return "", "", 0
-}
-
-// policyAmbiguousRequest is the part of ambiguousRequest that decides what
-// policy sees, applied when a policy is configured and inspection is off. It
-// returns why the body is refused, with its reason code and the JSON-RPC
-// error code, or "".
-//
-// A body is refused when it is a batch, is not valid UTF-8, or Go's decoder
-// cannot read it as one JSON-RPC message (a byte order mark, trailing data,
-// invalid JSON, jsonrpc or method of the wrong type, an id that is not a
-// float64), since policy would skip it as "not MCP" while a lenient backend
-// may still run it. It is also refused when its top-level jsonrpc, id, method
-// or params keys are duplicated or differ only in case. Duplicate keys
-// elsewhere are not checked here; tools/call params are checked at any depth
-// by ambiguousToolCallParams.
-//
-// It is deliberately narrower than ambiguousRequest: null ids and client
-// responses are not judged, so existing clients are not affected.
-func policyAmbiguousRequest(body []byte) (string, policy.Code, int) {
-	const parseErr, invalid = -32700, -32600
-	t := bytes.Trim(body, jsonSpace)
-	if len(t) == 0 {
-		return "", "", 0
-	}
-	if t[0] == '[' {
-		return "JSON-RPC batch requests are not supported", policy.CodeBatchUnsupported, invalid
-	}
-	if !utf8.Valid(t) {
-		return "request body is not valid UTF-8", policy.CodeInvalidUTF8, parseErr
-	}
-	// Any error Go's decoder returns for the message (invalid JSON, trailing
-	// data, a byte order mark, jsonrpc or method of the wrong type, an id
-	// that is not a float64) would leave policy with no request to judge.
-	if _, err := mcp.ParseRequest(t); err != nil {
-		if json.Valid(t) {
-			return "request is not a valid JSON-RPC message: " + err.Error(), policy.CodeInvalidMessage, invalid
-		}
-		return "request body is not a single valid JSON value", policy.CodeInvalidJSON, parseErr
-	}
-	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
-		return "duplicate or case-variant JSON-RPC keys", policy.CodeAmbiguousKeys, invalid
-	}
-	// Go's decoder reads "method": null (and "") as no method, so the body
-	// would skip policy as "not MCP" while a lenient backend may read the key
-	// differently (#70). A body with no method key at all is still passed
-	// through. Duplicate keys were refused above, so there is one method key.
-	if !methodKeyIsString(t) {
-		return "request method is not a non-empty string without surrounding whitespace or control characters", policy.CodeInvalidMessage, invalid
 	}
 	return "", "", 0
 }

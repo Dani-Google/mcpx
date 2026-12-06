@@ -48,7 +48,7 @@ cases:
     policy: {}
     inspection: true
     request: {body: "not json"}
-    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
   - id: empty-policy-inspection-allows-call
     description: "With inspection on, a well-formed call under an empty policy is allowed."
     policy: {}

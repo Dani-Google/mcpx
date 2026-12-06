@@ -65,6 +65,7 @@ type vectorCase struct {
 	Client         string                    `yaml:"client"`
 	ClientPolicies map[string]*config.Policy `yaml:"client_policies"`
 	Inspection     bool                      `yaml:"inspection"`
+	BothModes      bool                      `yaml:"both_modes"` // run with inspection off and on; same expectation
 	Request        vectorRequest             `yaml:"request"`
 	Expect         vectorExpect              `yaml:"expect"`
 }
@@ -155,6 +156,23 @@ func TestConformanceVectors(t *testing.T) {
 				body, err := c.Request.bytes()
 				if err != nil {
 					t.Fatalf("request must set exactly one valid body field: %v", err)
+				}
+				if c.BothModes {
+					if c.Inspection {
+						t.Fatal("both_modes and inspection are exclusive")
+					}
+					for _, inspect := range []bool{false, true} {
+						c := c
+						c.Inspection = inspect
+						name := "policy_only"
+						if inspect {
+							name = "inspection"
+						}
+						t.Run(name, func(t *testing.T) {
+							runVector(t, c, body)
+						})
+					}
+					return
 				}
 				runVector(t, c, body)
 			})

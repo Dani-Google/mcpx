@@ -24,6 +24,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   default (`limits.max_request_bytes`). Before, the gateway buffered a body of
   any size. A client that sends more, such as base64 files in tool arguments,
   now gets `413` until the limit is raised (#78).
+- A policy without inspection now reads a request body the way inspection
+  does, with the same reason code for the same defect (#71). Newly refused
+  with a policy and inspection off: a `null`, boolean, object or array `id`,
+  a number `id` longer than 64 characters or with an exponent outside
+  -400..400 (reason code `invalid_id`; `1e999` used to be `invalid_message`),
+  and a `jsonrpc` that is not a string. A byte order mark is now
+  `byte_order_mark` instead of `invalid_json`. With inspection on, a
+  duplicate key inside `tools/call` params is now `ambiguous_params` (-32602)
+  instead of `ambiguous_keys`, and unusable `tools/call` params are reported
+  with the call's method in the audit entry. Client responses with a valid id
+  keep working. With inspection on, a client response whose `jsonrpc` is not
+  a string is now refused too. A client response with `"id": null` is now
+  refused in policy-only mode as well: JSON-RPC 2.0 allows a null id only in
+  an error reply to an unparseable request, and server-to-client requests
+  always carry an id. When several defects are present, the reason code can
+  change: id checks now come before duplicate keys. With inspection on, a body that is not valid JSON and does not start with `{` (such as `foo` or one framed by a vertical tab) is now `invalid_json` (-32700) instead of `invalid_message`. A body with no `method` key still passes through when only a
+  policy is on, and duplicate keys outside the top level and `tools/call`
+  params are still only refused with inspection on.
 
 ### Fixed
 

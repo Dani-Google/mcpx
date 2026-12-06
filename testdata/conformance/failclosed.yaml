@@ -128,8 +128,9 @@ cases:
   - id: id-overflow-float64
     description: "An id that overflows float64 (1e999) is refused."
     policy: {"deny_tools": ["rm"]}
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
-    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
   - id: params-missing
     description: "A tools/call with no params is refused."
     policy: {"deny_tools": ["rm"]}
@@ -185,66 +186,46 @@ cases:
     policy: {"deny_tools": ["rm"]}
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
     expect: {decision: allow}
-  - id: id-null-policy-mode
-    description: "A null id is accepted without inspection."
+  - id: id-null
+    description: "A null id is refused."
     policy: {"deny_tools": ["rm"]}
-    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}"}
-    expect: {decision: allow}
-  - id: id-null-inspection
-    description: "With inspection on, a null id is refused."
-    policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
-  - id: id-overflow-inspection
-    description: "With inspection on, an id that overflows float64 has its own code."
+  - id: id-overflow
+    description: "An id that overflows float64 has its own code."
     policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
-  - id: id-65-digits-policy-mode
-    description: "Without inspection a 65-digit id is accepted (it fits a float64)."
+  - id: id-65-digits
+    description: "An id longer than 64 characters is refused."
     policy: {"deny_tools": ["rm"]}
-    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":11111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
-    expect: {decision: allow}
-  - id: id-65-digits-inspection
-    description: "With inspection on, an id longer than 64 characters is refused."
-    policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":11111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
-  - id: id-64-digits-inspection
-    description: "With inspection on, a 64-character id is accepted."
+  - id: id-64-digits
+    description: "A 64-character id is accepted."
     policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1111111111111111111111111111111111111111111111111111111111111111,\"method\":\"ping\"}"}
     expect: {decision: allow}
-  - id: id-exponent-401-policy-mode
-    description: "Without inspection 1e401 overflows a float64 and the body is unreadable."
+  - id: id-exponent-401
+    description: "1e401 is refused as an invalid id."
     policy: {"deny_tools": ["rm"]}
-    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e401,\"method\":\"ping\"}"}
-    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
-  - id: id-exponent-401-inspection
-    description: "With inspection on, 1e401 is refused as an invalid id."
-    policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e401,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
-  - id: id-exponent-minus-401-policy-mode
-    description: "Without inspection 1e-401 is accepted (it underflows to 0)."
+  - id: id-exponent-minus-401
+    description: "An exponent below -400 is refused."
     policy: {"deny_tools": ["rm"]}
-    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-401,\"method\":\"ping\"}"}
-    expect: {decision: allow}
-  - id: id-exponent-minus-401-inspection
-    description: "With inspection on, an exponent below -400 is refused."
-    policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-401,\"method\":\"ping\"}"}
     expect: {decision: reject, code: invalid_id, rpc_code: -32600}
-  - id: id-exponent-400-inspection
-    description: "With inspection on, 1e-400 (exponent within +-400, finite float64) is accepted."
+  - id: id-exponent-400
+    description: "1e-400 (exponent within +-400, finite float64) is accepted."
     policy: {"deny_tools": ["rm"]}
-    inspection: true
+    both_modes: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e-400,\"method\":\"ping\"}"}
     expect: {decision: allow}
   - id: method-null-policy-mode
@@ -373,7 +354,7 @@ cases:
     policy: {"deny_tools": ["rm"]}
     inspection: true
     request: {body: "\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
-    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
   - id: inspection-trailing-data
     description: "With inspection on, trailing data is refused."
     policy: {"deny_tools": ["rm"]}
@@ -440,4 +421,124 @@ cases:
     policy: {"deny_tools": ["rm"]}
     inspection: true
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"   \",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-null-response
+    description: "A client response with a null id is refused like a request with one."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-null-escaped-key
+    description: "An id key written with an escaped letter (\\u0069d) is still the id."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"\\u0069d\":null,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-true
+    description: "A boolean id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-object
+    description: "An object id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":{},\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-array
+    description: "An array id is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":[1],\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-overflow-response
+    description: "An id that overflows float64 on a client response is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1e999,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: id-string-long
+    description: "A string id is never length-limited."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: id-negative-fraction
+    description: "A negative fractional id is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":-1.5,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: client-response-result
+    description: "A client response with a result and no method is let through."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"roots\":[]}}"}
+    expect: {decision: allow}
+  - id: client-response-error
+    description: "A client response with an error and no method is let through."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"error\":{\"code\":-32601,\"message\":\"no\"}}"}
+    expect: {decision: allow}
+  - id: client-response-string-id
+    description: "A client response may carry a string id."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"result\":{}}"}
+    expect: {decision: allow}
+  - id: jsonrpc-wrong-type-response
+    description: "A client response whose jsonrpc is not a string is refused."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":5,\"id\":1,\"result\":{}}"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: id-absent-notification
+    description: "A notification (no id) is accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"}
+    expect: {decision: allow}
+  - id: body-bare-word
+    description: "A body that is not JSON and does not start with a brace is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "foo"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-null
+    description: "A truncated null is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "nul"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-truncated-true
+    description: "A truncated true is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "tru"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-vertical-tab-before-object
+    description: "A leading vertical tab in front of an object is invalid_json."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\u000b{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: body-number
+    description: "A bare number is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "1"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-string
+    description: "A bare string is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "\"x\""}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: body-true
+    description: "A bare true is valid JSON but not a message."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request: {body: "true"}
     expect: {decision: reject, code: invalid_message, rpc_code: -32600}
