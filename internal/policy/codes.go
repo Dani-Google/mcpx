@@ -25,6 +25,9 @@ const (
 	CodeArgNonScalar Code = "arg_non_scalar"
 	// CodeArgRuleViolated: an argument fails equals, one_of, prefix, suffix or regex.
 	CodeArgRuleViolated Code = "arg_rule_violated"
+	// CodeArgNumberUnsupported: a rule targets a number whose decimal exponent
+	// is outside -400..400, which the engine will not expand and compare.
+	CodeArgNumberUnsupported Code = "arg_number_unsupported"
 )
 
 // Codes for requests the gateway refuses with HTTP 400 before policy

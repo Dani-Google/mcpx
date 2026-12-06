@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -186,8 +187,11 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 			}
 			continue
 		}
-		s, scalar := normalize(val)
-		if !scalar {
+		s, kind := normalize(val)
+		if kind == valueNumberUnsupported {
+			return Result{Allowed: false, Code: CodeArgNumberUnsupported, Reason: fmt.Sprintf("tool %q argument %q is a number outside the range rules can compare exactly", tc.Name, arg)}
+		}
+		if kind == valueNonScalar {
 			return Result{Allowed: false, Code: CodeArgNonScalar, Reason: fmt.Sprintf("tool %q argument %q has a non-scalar value, which rules cannot evaluate", tc.Name, arg)}
 		}
 		if violated := checkArg(rule, s); violated != "" {
@@ -253,18 +257,93 @@ func checkArg(rule compiledArgRule, s string) string {
 	return ""
 }
 
+// valueKind says how normalize classified an argument value.
+type valueKind int
+
+const (
+	valueScalar            valueKind = iota // string, bool or number: the string form is valid
+	valueNonScalar                          // object, array or null
+	valueNumberUnsupported                  // a number the engine will not expand (exponent out of range)
+)
+
 // normalize converts a decoded JSON argument value to its string form for
-// comparison. Returns ok=false for non-scalar values (objects, arrays, null).
-func normalize(v any) (string, bool) {
+// comparison. The string is only meaningful when the kind is valueScalar.
+func normalize(v any) (string, valueKind) {
 	switch x := v.(type) {
 	case string:
-		return x, true
+		return x, valueScalar
 	case bool:
-		return strconv.FormatBool(x), true
+		return strconv.FormatBool(x), valueScalar
+	case json.Number:
+		s, ok := canonicalNumber(string(x))
+		if !ok {
+			return "", valueNumberUnsupported
+		}
+		return s, valueScalar
 	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64), true
+		return strconv.FormatFloat(x, 'f', -1, 64), valueScalar
 	default:
+		return "", valueNonScalar
+	}
+}
+
+// maxNumberExponent bounds the scientific exponent of a number the engine will
+// expand. Larger values would need unbounded memory and no backend reads them
+// as the same finite number anyway.
+const maxNumberExponent = 400
+
+// canonicalNumber rewrites a JSON number as plain decimal without changing its
+// value: no exponent, no leading zeros, no trailing zeros after the point, no
+// "+" sign, and a "-" kept (so -0 stays "-0"). It works on the digits, never
+// on float64, so every digit the client sent is kept. Any zero is "0" or "-0",
+// whatever its exponent. ok is false for a non-zero value whose scientific
+// exponent is outside -400..400, or whose exponent text has more than 4
+// digits after leading zeros; the caller must fail closed.
+// The input must already be a valid JSON number.
+func canonicalNumber(text string) (string, bool) {
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign = "-"
+		text = text[1:]
+	}
+	expText := ""
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		expText = text[i+1:]
+		text = text[:i]
+	}
+	intPart, frac, _ := strings.Cut(text, ".")
+	allDigits := intPart + frac
+	digits := strings.TrimLeft(allDigits, "0")
+	if digits == "" {
+		return sign + "0", true // zero, checked before the exponent
+	}
+	exp := 0
+	if expText != "" {
+		if len(strings.TrimLeft(strings.TrimLeft(expText, "+-"), "0")) > 4 {
+			return "", false // far out of range; also avoids overflow
+		}
+		n, err := strconv.Atoi(expText)
+		if err != nil {
+			return "", false
+		}
+		exp = n
+	}
+	// point is where the decimal point sits inside digits: the value is
+	// digits[:point] "." digits[point:] (point may be negative or exceed
+	// len(digits), meaning zeros are padded). Dropping the leading zeros of
+	// allDigits moves the point left by as many places.
+	point := len(intPart) + exp - (len(allDigits) - len(digits))
+	digits = strings.TrimRight(digits, "0")
+	if sci := point - 1; sci > maxNumberExponent || sci < -maxNumberExponent {
 		return "", false
+	}
+	switch {
+	case point <= 0:
+		return sign + "0." + strings.Repeat("0", -point) + digits, true
+	case point >= len(digits):
+		return sign + digits + strings.Repeat("0", point-len(digits)), true
+	default:
+		return sign + digits[:point] + "." + digits[point:], true
 	}
 }
 

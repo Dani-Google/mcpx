@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Policy argument rules no longer round numbers through float64. Integers
+  above 2^53 used to alias (`equals: "9007199254740992"` allowed
+  `9007199254740993`) and 20-digit values lost digits. Numbers now compare by
+  their exact decimal text, with exponents expanded the same way as before
+  (`1e2` is `100`). A rule on a non-zero number whose scientific exponent is
+  outside -400..400, or whose exponent text has more than 4 digits after
+  leading zeros, is denied with the new reason code `arg_number_unsupported`;
+  zero is always `0` or `-0`. A tool call with a number that overflows
+  float64 (such as `1e999`) in an argument that has no rule used to be refused
+  as `invalid_tool_call` (400) and is now forwarded. Cache keys use the exact
+  number text, so `1`, `1.0` and `1e0` no longer share a cached reply, and two
+  different large integers never do (#69).
+
 ## [0.3.0] - 2026-12-05
 
 This release adds a GitHub Action that runs `mcpx scan` in CI and shows

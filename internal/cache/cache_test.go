@@ -417,3 +417,11 @@ func TestStore_ConcurrentAccessIsRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestKey_LargeIntegersDoNotAlias(t *testing.T) {
+	a := Key("s", "t", "c", map[string]any{"n": json.Number("9007199254740992")})
+	b := Key("s", "t", "c", map[string]any{"n": json.Number("9007199254740993")})
+	if a == b {
+		t.Error("different large integers must not share a cache key (#69)")
+	}
+}

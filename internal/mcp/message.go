@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"unicode"
 )
@@ -245,8 +246,17 @@ func ParseToolCall(req *Request) (*ToolCallParams, error) {
 		return nil, nil
 	}
 	var params ToolCallParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
+	// UseNumber keeps numbers as their exact text. Decoding into float64 turns
+	// 9007199254740993 into 9007199254740992 and lets policy rules alias
+	// integers above 2^53 (#69).
+	dec := json.NewDecoder(bytes.NewReader(req.Params))
+	dec.UseNumber()
+	if err := dec.Decode(&params); err != nil {
 		return nil, err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing data after tool call params")
 	}
 	return &params, nil
 }

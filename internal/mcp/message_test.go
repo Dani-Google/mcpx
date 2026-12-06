@@ -149,3 +149,27 @@ func TestParseRequest_Notification(t *testing.T) {
 		t.Fatalf("expected notifications/initialized, got %s", req.Method)
 	}
 }
+
+func TestParseToolCall_NumbersKeepExactText(t *testing.T) {
+	req := &mcp.Request{JSONRPC: "2.0", ID: 1, Method: mcp.MethodToolsCall,
+		Params: json.RawMessage(`{"name":"t","arguments":{"n":9007199254740993,"m":1.0e2}}`)}
+	tc, err := mcp.ParseToolCall(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"n": "9007199254740993", "m": "1.0e2"} {
+		n, ok := tc.Arguments[k].(json.Number)
+		if !ok || string(n) != want {
+			t.Errorf("argument %q = %#v, want json.Number(%q)", k, tc.Arguments[k], want)
+		}
+	}
+}
+
+func TestParseToolCall_TrailingDataIsError(t *testing.T) {
+	for _, params := range []string{`{"name":"t"} {}`, `{"name":"t"}}`, `{"name":"t"} x`} {
+		req := &mcp.Request{JSONRPC: "2.0", ID: 1, Method: mcp.MethodToolsCall, Params: json.RawMessage(params)}
+		if _, err := mcp.ParseToolCall(req); err == nil {
+			t.Errorf("params %q must be an error", params)
+		}
+	}
+}

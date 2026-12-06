@@ -220,3 +220,118 @@ cases:
     policy: {"tool_rules": {"t": {}}}
     request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"x\":1}}}"}
     expect: {decision: allow}
+  - id: number-2p53-equals
+    description: "2^53 equals its own digits."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "9007199254740992"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740992}}}"}
+    expect: {decision: allow}
+  - id: number-2p53-plus-1-not-2p53
+    description: "2^53+1 is not 2^53: no float64 aliasing (#69)."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "9007199254740992"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: number-2p53-plus-1-equals
+    description: "2^53+1 equals its own digits."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "9007199254740993"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: allow}
+  - id: number-2p53-not-2p53-plus-1
+    description: "2^53 is not 2^53+1."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "9007199254740993"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740992}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: number-20-digit-integer
+    description: "A 20-digit integer keeps every digit."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "12345678901234567890"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":12345678901234567890}}}"}
+    expect: {decision: allow}
+  - id: number-20-digit-not-float-rounded
+    description: "12345678901234567890 does not equal the float64 rendering 12345678901234567000."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "12345678901234567000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":12345678901234567890}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: number-large-integer-one-of
+    description: "one_of sees exact digits of a large integer."
+    policy: {"tool_rules": {"t": {"args": {"n": {"one_of": ["9007199254740992", "9007199254740994"]}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: number-large-integer-prefix
+    description: "prefix sees exact digits of a large integer."
+    policy: {"tool_rules": {"t": {"args": {"n": {"prefix": "90071992547409"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: allow}
+  - id: number-large-integer-suffix
+    description: "suffix sees exact digits of a large integer."
+    policy: {"tool_rules": {"t": {"args": {"n": {"suffix": "993"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: allow}
+  - id: number-large-integer-regex
+    description: "regex sees exact digits of a large integer."
+    policy: {"tool_rules": {"t": {"args": {"n": {"regex": "^9007199254740993$"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":9007199254740993}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-exact-1e21
+    description: "1e21 is the digit 1 followed by 21 zeros."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1000000000000000000000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e21}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-exact-digits
+    description: "1.2345678901234567891e19 expands exactly, not to float64 digits."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "12345678901234567891"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1.2345678901234567891e19}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-capital-plus
+    description: "1E+3 is 1000."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1E+3}}}"}
+    expect: {decision: allow}
+  - id: number-trailing-zeros-fraction
+    description: "1.500 is 1.5."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1.5"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1.500}}}"}
+    expect: {decision: allow}
+  - id: number-negative-large
+    description: "A negative large integer keeps its sign and digits."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-9007199254740993"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-9007199254740993}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero-fraction
+    description: "-0.0 is -0, like -0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0.0}}}"}
+    expect: {decision: allow}
+  - id: number-zero-exponent
+    description: "0e5 is 0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":0e5}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-out-of-range
+    description: "An exponent beyond 400 cannot be compared exactly and a rule on it is refused."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e401}}}"}
+    expect: {decision: deny, code: arg_number_unsupported}
+  - id: number-exponent-out-of-range-negative
+    description: "An exponent below -400 is refused."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-401}}}"}
+    expect: {decision: deny, code: arg_number_unsupported}
+  - id: number-zero-huge-exponent
+    description: "A zero is 0 whatever its exponent; it is never refused as out of range."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":0e99999}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero-huge-negative-exponent
+    description: "-0.0e-99999 is -0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0.0e-99999}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-leading-zeros
+    description: "1e00005 is 100000: leading zeros in the exponent do not count."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "100000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e00005}}}"}
+    expect: {decision: allow}
+  - id: number-exponent-at-lower-bound
+    description: "1e-400 is at the bound and is expanded."
+    policy: {"tool_rules": {"t": {"args": {"n": {"prefix": "0.000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-400}}}"}
+    expect: {decision: allow}

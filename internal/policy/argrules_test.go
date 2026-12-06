@@ -116,3 +116,70 @@ func TestToolAllowed_IgnoresArgRules(t *testing.T) {
 		t.Error("tool with arg rules must stay visible in tools/list")
 	}
 }
+
+// Numbers compare by their exact decimal text, never through float64 (#69).
+func TestEvaluate_NumbersExact(t *testing.T) {
+	e := argEngine(map[string]config.ToolRule{
+		"t": {Args: map[string]config.ArgRule{"n": {Equals: strPtr("9007199254740992")}}},
+	})
+	call := func(num string) policy.Result {
+		raw := `{"name":"t","arguments":{"n":` + num + `}}`
+		return e.Evaluate("srv", "", &mcp.Request{JSONRPC: "2.0", ID: 1, Method: mcp.MethodToolsCall, Params: json.RawMessage(raw)})
+	}
+	if r := call("9007199254740992"); !r.Allowed {
+		t.Errorf("2^53 must match itself: %q", r.Reason)
+	}
+	if r := call("9007199254740993"); r.Allowed || r.Code != policy.CodeArgRuleViolated {
+		t.Errorf("2^53+1 must not match 2^53, got %+v", r)
+	}
+	if r := call("9.007199254740992e15"); !r.Allowed {
+		t.Errorf("exponent form of 2^53 must match: %q", r.Reason)
+	}
+	if r := call("1e401"); r.Allowed || r.Code != policy.CodeArgNumberUnsupported {
+		t.Errorf("1e401 must fail closed with arg_number_unsupported, got %+v", r)
+	}
+}
+
+func TestCanonicalNumber(t *testing.T) {
+	tests := []struct {
+		in, want string
+		ok       bool
+	}{
+		{"0", "0", true}, {"-0", "-0", true}, {"-0.0", "-0", true}, {"0e5", "0", true},
+		{"1.0", "1", true}, {"1e2", "100", true}, {"1E+2", "100", true}, {"1.500", "1.5", true},
+		{"0.5", "0.5", true}, {"1e-7", "0.0000001", true}, {"-1.25e-2", "-0.0125", true},
+		{"1e21", "1000000000000000000000", true}, {"120", "120", true}, {"10.50e1", "105", true},
+		{"9007199254740993", "9007199254740993", true},
+		{"12345678901234567890", "12345678901234567890", true},
+		{"1e400", "1" + strings.Repeat("0", 400), true},
+		{"1e401", "", false}, {"1e-401", "", false}, {"1e99999999999", "", false},
+		{"0e99999999999", "0", true}, {"-0.0e-99999", "-0", true}, {"0e99999", "0", true},
+		{"1e00005", "100000", true}, {"1e-400", "0." + strings.Repeat("0", 399) + "1", true},
+		{"1e0000000000400", "1" + strings.Repeat("0", 400), true}, {"1e12345", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := policy.CanonicalNumberForTest(tt.in)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("canonicalNumber(%q) = %q,%v want %q,%v", tt.in, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+func TestEvaluate_NumberExponentBounds(t *testing.T) {
+	e := argEngine(map[string]config.ToolRule{
+		"t": {Args: map[string]config.ArgRule{"n": {Prefix: "0"}}},
+	})
+	call := func(num string) policy.Result {
+		raw := `{"name":"t","arguments":{"n":` + num + `}}`
+		return e.Evaluate("srv", "", &mcp.Request{JSONRPC: "2.0", ID: 1, Method: mcp.MethodToolsCall, Params: json.RawMessage(raw)})
+	}
+	if r := call("1e-400"); !r.Allowed {
+		t.Errorf("1e-400 must be accepted: %+v", r)
+	}
+	if r := call("1e-401"); r.Allowed || r.Code != policy.CodeArgNumberUnsupported {
+		t.Errorf("1e-401 must be denied as unsupported: %+v", r)
+	}
+	if r := call("0e99999"); !r.Allowed {
+		t.Errorf("zero with a huge exponent must be accepted: %+v", r)
+	}
+}
