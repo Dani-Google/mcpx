@@ -148,6 +148,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is refused the same way whenever a policy or inspection is on, since a
   backend that trims it could run a method the gateway never saw.
 
+### Security
+
+- With `inspection.tool_integrity: enforce`, a tool that a server left out of
+  its next `tools/list` kept its old pin, so a `tools/call` to it was still
+  checked against the old definition and forwarded. Now a tool missing from
+  the latest complete list is refused with `tool_not_pinned` until a list
+  includes it again. Its pinned hash is kept, so it is still caught if it
+  returns changed. With a paginated list (`nextCursor`), nothing is dropped
+  until the last page of a list that began at the first page has arrived
+  (#124).
+
 ## [0.3.0] - 2026-12-05
 
 This release adds a GitHub Action that runs `mcpx scan` in CI and shows

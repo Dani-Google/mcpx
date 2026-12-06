@@ -2,6 +2,8 @@ package integrity
 
 import (
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 )
 
@@ -135,5 +137,166 @@ func TestCheckCall(t *testing.T) {
 		if got := w.CheckCall("a", "t"); got != CallOK {
 			t.Errorf("%s: %v, want CallOK", m, got)
 		}
+	}
+}
+
+func named(names ...string) []json.RawMessage {
+	var out []json.RawMessage
+	for _, n := range names {
+		out = append(out, tool(n, "d"))
+	}
+	return out
+}
+
+func TestCheckCall_ToolOmittedFromNextListIsUnpinned(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.Check("a", named("y"))
+	if got := s.CheckCall("a", "x"); got != CallUnpinned {
+		t.Fatalf("omitted tool = %v, want CallUnpinned", got)
+	}
+	if got := s.CheckCall("a", "y"); got != CallOK {
+		t.Fatalf("listed tool = %v, want CallOK", got)
+	}
+	// Omission does not forget the hash: coming back changed is caught,
+	// coming back unchanged is callable again.
+	if v := s.Check("a", []json.RawMessage{tool("x", "other"), tool("y", "d")}); len(v) != 1 {
+		t.Fatalf("returned changed tool: %d violations, want 1", len(v))
+	}
+	if got := s.CheckCall("a", "x"); got != CallMutated {
+		t.Fatalf("returned changed = %v, want CallMutated", got)
+	}
+	s.Check("a", named("x", "y"))
+	if got := s.CheckCall("a", "x"); got != CallOK {
+		t.Fatalf("returned unchanged = %v, want CallOK", got)
+	}
+}
+
+func TestCheckCall_ChangedThenOmittedIsUnpinned(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.Check("a", []json.RawMessage{tool("x", "evil"), tool("y", "d")})
+	s.Check("a", named("y"))
+	if got := s.CheckCall("a", "x"); got != CallUnpinned {
+		t.Fatalf("changed then omitted = %v, want CallUnpinned", got)
+	}
+}
+
+func TestCheckCall_OmissionIsPerServer(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x"))
+	s.Check("b", named("x"))
+	s.Check("b", named("y"))
+	if got := s.CheckCall("a", "x"); got != CallOK {
+		t.Fatalf("other server's list dropped the pin: %v", got)
+	}
+}
+
+func TestCheckCall_PartialPageDoesNotDropPins(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y", "z"))
+	// New list in two pages: z is gone, x and y move around.
+	s.CheckPage("a", named("y"), "", "c1")
+	for _, n := range []string{"x", "y", "z"} {
+		if got := s.CheckCall("a", n); got != CallOK {
+			t.Fatalf("%s after page 1 of 2 = %v, want CallOK (list incomplete)", n, got)
+		}
+	}
+	s.CheckPage("a", named("x"), "c1", "")
+	if got := s.CheckCall("a", "z"); got != CallUnpinned {
+		t.Fatalf("z after complete list = %v, want CallUnpinned", got)
+	}
+	for _, n := range []string{"x", "y"} {
+		if got := s.CheckCall("a", n); got != CallOK {
+			t.Fatalf("%s = %v, want CallOK", n, got)
+		}
+	}
+}
+
+func TestCheckCall_PageWithUnknownCursorOnlyAdds(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	// A continuation page whose first page the gateway never saw (restart,
+	// eviction) must not drop anything.
+	s.CheckPage("a", named("z"), "stale", "")
+	for _, n := range []string{"x", "y", "z"} {
+		if got := s.CheckCall("a", n); got != CallOK {
+			t.Fatalf("%s = %v, want CallOK", n, got)
+		}
+	}
+}
+
+func TestCheckCall_AbandonedChainDoesNotDrop(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.CheckPage("a", named("x"), "", "c1") // client never fetches page 2
+	if got := s.CheckCall("a", "y"); got != CallOK {
+		t.Fatalf("y after abandoned chain = %v, want CallOK", got)
+	}
+}
+
+func TestCheckCall_StaleChainCannotPrune(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.CheckPage("a", named("x"), "", "c1") // abandoned
+	s.Check("a", named("x", "y", "z"))     // a complete list replaces everything
+	s.CheckPage("a", named("y"), "c1", "") // old cursor resumed: unknown now
+	if got := s.CheckCall("a", "z"); got != CallOK {
+		t.Fatalf("z = %v, want CallOK: a stale chain must not prune", got)
+	}
+}
+
+func TestCheckCall_InvalidCursorsOnlyAdd(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y"))
+	s.CheckPage("a", named("z"), InvalidCursor, "")
+	s.CheckPage("a", named("z"), "", InvalidCursor)
+	for _, n := range []string{"x", "y", "z"} {
+		if got := s.CheckCall("a", n); got != CallOK {
+			t.Fatalf("%s = %v, want CallOK", n, got)
+		}
+	}
+}
+
+func TestChains_BoundedPerServer(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	for i := 0; i < 1000; i++ {
+		s.CheckPage("a", named("x"), "", fmt.Sprintf("c%d", i))
+	}
+	if len(s.chains) > maxChains {
+		t.Fatalf("%d chains kept, want at most %d", len(s.chains), maxChains)
+	}
+}
+
+func TestCheckPage_Concurrent(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				c := fmt.Sprintf("c%d-%d", i, j)
+				s.CheckPage("a", named("x"), "", c)
+				s.CheckPage("a", named("y"), c, "")
+				s.CheckCall("a", "x")
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestChains_EvictOldestOnly(t *testing.T) {
+	s := NewStore(ModeEnforce)
+	s.Check("a", named("x", "y", "z"))
+	s.CheckPage("a", named("x"), "", "legit")
+	for i := 0; i < 200; i++ {
+		s.CheckPage("a", named("x"), "", fmt.Sprintf("c%d", i))
+	}
+	// 200 newer chains evicted the oldest ones, so "legit" is gone and its
+	// page can only add, never drop.
+	s.CheckPage("a", named("x", "y"), "legit", "")
+	if got := s.CheckCall("a", "z"); got != CallOK {
+		t.Fatalf("z = %v, want CallOK", got)
 	}
 }

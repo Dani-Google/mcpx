@@ -302,3 +302,79 @@ func TestEnforce_LoneSurrogateNameIsBlocked(t *testing.T) {
 		t.Error("call reached the backend")
 	}
 }
+
+func TestEnforce_ToolOmittedFromNextListIsNotCallable(t *testing.T) {
+	b := newCallBackend(t, false, "read_file", "delete_file")
+	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+	listTools(t, gw)
+	if rec := callNamed(t, gw, "up", "delete_file"); rec.Code != http.StatusOK {
+		t.Fatalf("listed call = %d, want 200", rec.Code)
+	}
+	b.set(toolsList("read_file"))
+	listTools(t, gw)
+	before := b.calls.Load()
+	wantDenied(t, callNamed(t, gw, "up", "delete_file"), "tool_not_pinned")
+	if b.calls.Load() != before {
+		t.Error("call to an omitted tool reached the backend")
+	}
+	if rec := callNamed(t, gw, "up", "read_file"); rec.Code != http.StatusOK {
+		t.Fatalf("still listed call = %d, want 200", rec.Code)
+	}
+	// Back in the list unchanged: callable again.
+	b.set(toolsList("read_file", "delete_file"))
+	listTools(t, gw)
+	if rec := callNamed(t, gw, "up", "delete_file"); rec.Code != http.StatusOK {
+		t.Fatalf("relisted call = %d, want 200", rec.Code)
+	}
+}
+
+func TestEnforce_PaginatedListDropsPinsOnlyWhenComplete(t *testing.T) {
+	b := newCallBackend(t, false, "a", "b", "c")
+	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+	listTools(t, gw)
+	page1 := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a","description":"a","inputSchema":{"type":"object"}}],"nextCursor":"p2"}}`
+	b.set(page1)
+	rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if rec := callNamed(t, gw, "up", "c"); rec.Code != http.StatusOK {
+		t.Fatalf("call during an unfinished list = %d, want 200", rec.Code)
+	}
+	b.set(toolsList("b"))
+	rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"cursor":"p2"}}`)
+	wantDenied(t, callNamed(t, gw, "up", "c"), "tool_not_pinned")
+	for _, n := range []string{"a", "b"} {
+		if rec := callNamed(t, gw, "up", n); rec.Code != http.StatusOK {
+			t.Errorf("call %s after complete list = %d, want 200", n, rec.Code)
+		}
+	}
+}
+
+func TestEnforce_AmbiguousCursorCannotForceDrops(t *testing.T) {
+	for _, params := range []string{
+		`{"cursor":"p2","Cursor":""}`,
+		`{"cursor":5}`,
+		`{"cursor":null}`,
+	} {
+		b := newCallBackend(t, false, "a", "b")
+		gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+		listTools(t, gw)
+		b.set(toolsList("b"))
+		rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":`+params+`}`)
+		if rec := callNamed(t, gw, "up", "a"); rec.Code != http.StatusOK {
+			t.Errorf("params %s: call = %d, want 200 (page of unknown place must not drop)", params, rec.Code)
+		}
+	}
+}
+
+func TestEnforce_AmbiguousNextCursorReplyIsBlocked(t *testing.T) {
+	b := newCallBackend(t, false, "a", "b")
+	gw, _ := httpGateway(t, b, "http", integrity.ModeEnforce)
+	listTools(t, gw)
+	b.set(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"b","description":"b","inputSchema":{"type":"object"}}],"NextCursor":"x"}}`)
+	rec := rawPost(t, gw, "up", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	if rec.Code == http.StatusOK && !strings.Contains(rec.Body.String(), "blocked") {
+		t.Errorf("ambiguous nextCursor reply passed: %s", rec.Body.String())
+	}
+	if rec := callNamed(t, gw, "up", "a"); rec.Code != http.StatusOK {
+		t.Errorf("call after a blocked list = %d, want 200", rec.Code)
+	}
+}

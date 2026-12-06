@@ -79,6 +79,7 @@ type reqInfo struct {
 	method string
 	client string
 	id     json.RawMessage // JSON-RPC id exactly as sent, echoed in gateway-made errors
+	cursor string          // tools/list request cursor, "" for the first page
 
 	// dlp collects inspection.dlp findings in the reply, for the audit entry.
 	dlp dlp.Findings
@@ -432,6 +433,7 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	info := &reqInfo{server: sn, client: client, tool: entry.Tool}
 	if mreq != nil {
 		info.method, info.id = mreq.Method, mcp.RawID(body)
+		info.cursor = listCursor(mreq)
 	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyReqInfo, info))
 	entry.Allowed = true
@@ -827,7 +829,7 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 		respBody = out
 	}
 	if g.inspect && mreq.Method == mcp.MethodToolsList {
-		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil)
+		newBody, err := g.processToolsList(b.Name, entry.Client, respBody, nil, listCursor(mreq))
 		if err != nil {
 			reason := "tools/list blocked, reply cannot be inspected: " + err.Error()
 			entry.Allowed = false
@@ -958,4 +960,33 @@ func dropClientHopHeaders(h http.Header) {
 		return
 	}
 	h.Set("Connection", strings.Join(keep, ", "))
+}
+
+// listCursor returns the pagination cursor of a tools/list request, or "".
+func listCursor(req *mcp.Request) string {
+	if req == nil || req.Method != mcp.MethodToolsList {
+		return ""
+	}
+	if len(bytes.TrimSpace(req.Params)) == 0 {
+		return ""
+	}
+	// A cursor spelled in a way a stricter backend could read differently
+	// (duplicate or case-variant key, null, not a string) must not make the
+	// gateway take a continuation page for a first one.
+	var p struct {
+		Cursor json.RawMessage `json:"cursor"`
+	}
+	if mcp.CheckExactKeys(req.Params, "cursor") != nil || json.Unmarshal(req.Params, &p) != nil {
+		return integrity.InvalidCursor
+	}
+	if t := bytes.TrimSpace(p.Cursor); len(t) == 0 {
+		return ""
+	} else if string(t) == "null" {
+		return integrity.InvalidCursor
+	}
+	var c string
+	if json.Unmarshal(p.Cursor, &c) != nil {
+		return integrity.InvalidCursor
+	}
+	return c
 }
