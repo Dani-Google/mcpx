@@ -195,3 +195,44 @@ func TestREADMEWorkflowMatchesExample(t *testing.T) {
 		t.Error("README workflow differs from examples/ci/mcpx-scan.yml; copy the file into the README block")
 	}
 }
+
+// TestPinsPointAtReleasedVersion keeps every default and copyable pin on a
+// version that has a dated CHANGELOG heading, so main never points at a tag
+// that does not exist yet (the v0.4.0 prep broke installs this way). Date the
+// CHANGELOG heading only when the tag is pushed: that is what this checks.
+func TestPinsPointAtReleasedVersion(t *testing.T) {
+	read := func(parts ...string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(append([]string{"..", ".."}, parts...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	released := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}`).FindAllStringSubmatch(read("CHANGELOG.md"), -1) {
+		released["v"+m[1]] = true
+	}
+	if len(released) == 0 {
+		t.Fatal("no dated release headings found in CHANGELOG.md")
+	}
+	pin := regexp.MustCompile(`(?:MCPX_VERSION=|mcpx@|such as |for example |e\.g\. |default: )\x60?(v\d+\.\d+\.\d+)`)
+	for _, f := range []string{"action.yml", "install.sh", "scripts/action-install.sh", "README.md", "examples/ci/mcpx-scan.yml"} {
+		for _, m := range pin.FindAllStringSubmatch(read(strings.Split(f, "/")...), -1) {
+			if v := m[1]; !released[v] {
+				t.Errorf("%s mentions %s, which has no dated CHANGELOG release", f, v)
+			}
+		}
+	}
+	sec := regexp.MustCompile(`currently (\d+\.\d+)\.x`).FindStringSubmatch(read("SECURITY.md"))
+	if sec == nil {
+		t.Fatal("SECURITY.md: no 'currently X.Y.x' supported-version row")
+	}
+	ok := false
+	for v := range released {
+		ok = ok || strings.HasPrefix(v, "v"+sec[1]+".")
+	}
+	if !ok {
+		t.Errorf("SECURITY.md claims %s.x is released, but CHANGELOG has no dated release in it", sec[1])
+	}
+}

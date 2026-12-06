@@ -7,7 +7,7 @@ set -eu
 
 version="${MCPX_VERSION_INPUT:-}"
 if [ -z "$version" ]; then
-	echo "mcpx action: the version input is empty; use a release such as v0.4.0, or 'source'" >&2
+	echo "mcpx action: the version input is empty; use a release such as v0.3.0, or 'source'" >&2
 	exit 1
 fi
 if [ "$version" != "source" ]; then

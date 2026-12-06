@@ -15,9 +15,9 @@ inputs:
     required: false
     default: high
   version:
-    description: mcpx release to install, for example v0.4.0. The archive is verified against the release checksums. Use `source` to build the action's own commit with the Go toolchain on the runner.
+    description: mcpx release to install, for example v0.3.0. The archive is verified against the release checksums. Use `source` to build the action's own commit with the Go toolchain on the runner.
     required: false
-    default: v0.4.0
+    default: v0.3.0
   baseline:
     description: Baseline file of tool hashes (committed to the repo). Created on the first run; later runs flag changed tools (rug pulls).
     required: false
