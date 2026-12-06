@@ -161,17 +161,17 @@ func Analyze(results []ServerResult) []Finding {
 			texts[r.Name][name] = stripInvisible(t.Description)
 		}
 		for i := range found {
-			found[i].Source = r.Source
+			found[i].Source, found[i].Line = r.Source, r.Line
 		}
 		out = append(out, found...)
 	}
 	cross := AnalyzeCrossServer(tools, texts)
-	src := map[string]string{}
+	src := map[string]ServerResult{}
 	for _, r := range results {
-		src[r.Name] = r.Source
+		src[r.Name] = r
 	}
 	for i := range cross {
-		cross[i].Source = src[cross[i].Server]
+		cross[i].Source, cross[i].Line = src[cross[i].Server].Source, src[cross[i].Server].Line
 	}
 	out = append(out, cross...)
 	sortFindings(out)
@@ -279,7 +279,7 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 				}
 				f := newFinding(rule("tool-changed"), r.Name, name, "definition", msg,
 					"was sha256:"+old[:12]+"…, now sha256:"+h[:12]+"…")
-				f.Source = r.Source
+				f.Source, f.Line = r.Source, r.Line
 				findings = append(findings, f)
 			}
 		}

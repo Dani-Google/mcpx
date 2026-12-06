@@ -113,3 +113,92 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+
+  # Lints every workflow (and so the way they call the composite action).
+  actionlint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml examples/ci/mcpx-scan.yml
+
+  # Runs the composite action (action.yml) from this commit against the
+  # bundled poisoned demo servers: findings must fail the job, and the
+  # report must be valid SARIF.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+      - name: Scan with fail-on none (must pass)
+        id: pass
+        uses: ./
+        with:
+          paths: examples/scan/mcp.json
+          fail-on: none
+          version: source
+          upload-sarif: "false"
+      - name: Check the SARIF
+        env:
+          SARIF: ${{ steps.pass.outputs.sarif-file }}
+        run: |
+          jq -e '.version == "2.1.0" and (.runs[0].results | length) > 0 and (.runs[0].results[0].locations[0].physicalLocation.region.startLine > 0)' "$SARIF"
+      # The default version is the last release. Until the release after this
+      # change ships, its SARIF has no line numbers; this step makes that gap
+      # visible in the log instead of hiding it.
+      - name: Scan with the default version
+        id: default
+        uses: ./
+        with:
+          paths: examples/scan/mcp.json
+          fail-on: none
+          upload-sarif: "false"
+      - name: Does the default release have line numbers yet?
+        env:
+          SARIF: ${{ steps.default.outputs.sarif-file }}
+        run: |
+          if jq -e '.runs[0].results[0].locations[0].physicalLocation.region.startLine > 0' "$SARIF" >/dev/null; then
+            echo "default version emits line numbers"
+          else
+            echo "::notice::the default mcpx release does not emit line numbers yet (expected until v0.3.0)"
+          fi
+      - name: Scan with fail-on high (must fail)
+        id: gate
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: examples/scan/mcp.json
+          fail-on: high
+          version: source
+          upload-sarif: "false"
+      - name: The gate must have failed
+        env:
+          OUTCOME: ${{ steps.gate.outcome }}
+        run: test "$OUTCOME" = failure
+      # A scan that could not run (missing config, exit code 2) must also
+      # fail the job through the action's "Apply fail-on" step.
+      - name: Scan a missing config (must fail)
+        id: missing
+        continue-on-error: true
+        uses: ./
+        with:
+          paths: does-not-exist.json
+          fail-on: none
+          version: source
+          upload-sarif: "false"
+      - name: The missing-config scan must have failed with exit code 2
+        env:
+          OUTCOME: ${{ steps.missing.outcome }}
+          CODE: ${{ steps.missing.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$CODE" = 2

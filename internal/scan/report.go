@@ -231,77 +231,6 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	return enc.Encode(out)
 }
 
-// --- SARIF ------------------------------------------------------------------------
-
-// WriteSARIF renders the report as SARIF 2.1.0 so findings show up in
-// GitHub code scanning and other static-analysis dashboards.
-func (r *Report) WriteSARIF(w io.Writer) error {
-	level := func(s Severity) string {
-		switch {
-		case s >= SevHigh:
-			return "error"
-		case s == SevMedium:
-			return "warning"
-		default:
-			return "note"
-		}
-	}
-	type msg struct {
-		Text string `json:"text"`
-	}
-	var rules []map[string]any
-	for _, ru := range Rules {
-		rules = append(rules, map[string]any{
-			"id":                   ru.ID,
-			"name":                 ru.Name,
-			"shortDescription":     msg{ru.Summary},
-			"defaultConfiguration": map[string]string{"level": level(ru.Severity)},
-			"properties":           map[string]any{"tags": []string{"security", "mcp"}, "security-severity": securityScore(ru.Severity)},
-		})
-	}
-	results := []map[string]any{}
-	for _, f := range r.Findings {
-		text := fmt.Sprintf("[%s] server %q", f.Rule, f.Server)
-		if f.Tool != "" {
-			text += fmt.Sprintf(", tool %q", f.Tool)
-		}
-		text += fmt.Sprintf(" (%s): %s", f.Location, f.Message)
-		if f.Evidence != "" {
-			text += " — " + f.Evidence
-		}
-		uri := filepath.ToSlash(f.Source)
-		if uri == "" {
-			uri = "mcp"
-		}
-		results = append(results, map[string]any{
-			"ruleId":  f.RuleID,
-			"level":   level(f.Severity),
-			"message": msg{text},
-			"locations": []map[string]any{{
-				"physicalLocation": map[string]any{"artifactLocation": map[string]string{"uri": uri}},
-				"logicalLocations": []map[string]string{{"name": f.Tool, "fullyQualifiedName": f.Server + "/" + f.Tool + "#" + f.Location, "kind": "function"}},
-			}},
-			"partialFingerprints": map[string]string{"mcpx/v1": f.RuleID + ":" + f.Server + ":" + f.Tool + ":" + f.Location},
-		})
-	}
-	doc := map[string]any{
-		"$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-		"version": "2.1.0",
-		"runs": []map[string]any{{
-			"tool":    map[string]any{"driver": sarifDriver(r.Version, rules)},
-			"results": results,
-		}},
-	}
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	return enc.Encode(doc)
-}
-
-// securityScore maps a severity onto GitHub's 0-10 security-severity scale.
-func securityScore(s Severity) string {
-	return [...]string{"1.0", "3.0", "5.5", "8.0", "9.5"}[s]
-}
-
 // --- gateway config ------------------------------------------------------------------
 
 var nameSanitizer = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -424,20 +353,4 @@ func writeSecretMap(w io.Writer, key string, m map[string]string) {
 		}
 		fmt.Fprintf(w, "      %s: %s\n", strconv.Quote(k), strconv.Quote("${env:"+envName+"}"))
 	}
-}
-
-// sarifDriver builds the SARIF tool.driver object. SARIF 2.1.0
-// requires semanticVersion to be a SemVer string, so it is only set when the
-// version looks like one; the free-form version property is always set.
-func sarifDriver(version string, rules any) map[string]any {
-	d := map[string]any{
-		"name":           "mcpx",
-		"version":        version,
-		"informationUri": "https://github.com/rohitgollarahalli/mcpx",
-		"rules":          rules,
-	}
-	if version != "" && version[0] >= '0' && version[0] <= '9' {
-		d["semanticVersion"] = version
-	}
-	return d
 }

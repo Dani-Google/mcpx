@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Action for `mcpx scan` (`uses: rohitgollarahalli/mcpx@<tag>`, root
+  `action.yml`). It installs a pinned, checksum-verified release (or builds
+  from source), scans the given configs, uploads SARIF to code scanning with
+  `github/codeql-action/upload-sarif` (pinned to a commit), and fails the job
+  at `fail-on`. README has a new "Scan your MCP configs in CI" section.
+- `mcpx scan --format sarif`: results point at the line of the server entry
+  in JSON/JSONC client configs, use repo-relative URIs, and every rule has a
+  `helpUri` and help text. New `docs/scan-rules.md` explains each rule.
+  `--format json` findings gain a `line` field when known. In SARIF, a rule's
+  `shortDescription` is now its name and the one-line summary moved to
+  `fullDescription`. The line is left out when it is ambiguous (a server name
+  defined twice in one file).
+  Until v0.3.0 is released, the action's default `version` installs v0.2.0,
+  which lacks line numbers and help links; use `version: source` to get them.
+
 ### Repository
 
 - Contributor and security hardening ([#52](https://github.com/rohitgollarahalli/mcpx/issues/52)):

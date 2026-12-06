@@ -89,6 +89,7 @@ type Finding struct {
 	Message  string   `json:"message"`
 	Evidence string   `json:"evidence,omitempty"`
 	Source   string   `json:"source,omitempty"` // config file the server was found in
+	Line     int      `json:"line,omitempty"`   // line of the server entry in Source, when known
 }
 
 func newFinding(r Rule, server, tool, loc, msg, evidence string) Finding {

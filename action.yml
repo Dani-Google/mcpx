@@ -1,0 +1,87 @@
+name: mcpx scan
+description: Scan MCP server configs for tool poisoning, prompt injection, hidden Unicode and rug pulls, and show the findings in GitHub code scanning.
+author: rohitgollarahalli
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  paths:
+    description: MCP config files to scan, separated by spaces or newlines (for example `.mcp.json .vscode/mcp.json`). Empty means auto-discover client configs on the runner, which finds nothing on a fresh runner, so set this.
+    required: false
+    default: ".mcp.json"
+  fail-on:
+    description: Fail the job when a finding is at or above this severity (info, low, medium, high, critical, or none). A scan that could not cover every server always fails.
+    required: false
+    default: high
+  version:
+    description: mcpx release to install, for example v0.2.0. The archive is verified against the release checksums. Use `source` to build the action's own commit with the Go toolchain on the runner.
+    required: false
+    default: v0.2.0
+  baseline:
+    description: Baseline file of tool hashes (committed to the repo). Created on the first run; later runs flag changed tools (rug pulls).
+    required: false
+    default: ""
+  upload-sarif:
+    description: Upload the SARIF report to GitHub code scanning. Needs the security-events write permission; private repositories need GitHub Code Security.
+    required: false
+    default: "true"
+  category:
+    description: Code scanning category, to tell several scans in one repository apart.
+    required: false
+    default: mcpx
+
+outputs:
+  exit-code:
+    description: Exit code of mcpx scan (0 clean, 1 findings at or above fail-on, 2 error).
+    value: ${{ steps.scan.outputs.exit-code }}
+  sarif-file:
+    description: Path of the SARIF report.
+    value: ${{ steps.scan.outputs.sarif-file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install mcpx
+      shell: bash
+      env:
+        MCPX_VERSION_INPUT: ${{ inputs.version }}
+        ACTION_PATH: ${{ github.action_path }}
+        BIN_DIR: ${{ runner.temp }}/mcpx-bin
+      run: |
+        "$ACTION_PATH/scripts/action-install.sh"
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: Scan
+      id: scan
+      shell: bash
+      env:
+        SCAN_PATHS: ${{ inputs.paths }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        BASELINE: ${{ inputs.baseline }}
+        SARIF_FILE: ${{ runner.temp }}/mcpx.sarif
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        echo "sarif-file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
+        # Do not fail here: the SARIF upload must run first. The last step
+        # of this action re-raises the exit code.
+        "$ACTION_PATH/scripts/action-scan.sh" || true
+
+    - name: Upload SARIF to code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.scan.outputs.sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        sarif_file: ${{ steps.scan.outputs.sarif-file }}
+        category: ${{ inputs.category }}
+
+    - name: Apply fail-on
+      if: ${{ always() && steps.scan.outcome != 'skipped' }}
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.scan.outputs.exit-code }}
+      run: |
+        case "$EXIT_CODE" in
+          0) ;;
+          1) echo "::error::mcpx scan found issues at or above the fail-on severity. See the Security tab or the SARIF report."; exit 1 ;;
+          *) echo "::error::mcpx scan did not finish (exit code ${EXIT_CODE:-unknown}): no configs found, a server could not be scanned, or the scan was interrupted."; exit 1 ;;
+        esac

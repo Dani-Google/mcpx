@@ -1,0 +1,409 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "runs": [
+    {
+      "results": [
+        {
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "evil/add#description",
+                  "kind": "function",
+                  "name": "add"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 7
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "[prompt-injection] server \"evil\", tool \"add\" (description): Hidden instructions — ignore previous"
+          },
+          "partialFingerprints": {
+            "mcpx/v1": "MCPX002:evil:add:description"
+          },
+          "ruleId": "MCPX002",
+          "ruleIndex": 1
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "evil/add#description",
+                  "kind": "function",
+                  "name": "add"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "file:///home/u/.cursor/mcp.json"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "[oversized-description] server \"evil\", tool \"add\" (description): Long"
+          },
+          "partialFingerprints": {
+            "mcpx/v1": "MCPX011:evil:add:description"
+          },
+          "ruleId": "MCPX011",
+          "ruleIndex": 10
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "fullyQualifiedName": "notes/n#description",
+                  "kind": "function",
+                  "name": "n"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": ".mcp.json",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "startLine": 12
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "[encoded-payload] server \"notes\", tool \"n\" (description): Blob"
+          },
+          "partialFingerprints": {
+            "mcpx/v1": "MCPX008:notes:n:description"
+          },
+          "ruleId": "MCPX008",
+          "ruleIndex": 7
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://github.com/rohitgollarahalli/mcpx",
+          "name": "mcpx",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model."
+              },
+              "help": {
+                "text": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
+                "markdown": "Invisible Unicode (tag characters, bidi overrides, zero-width) hides text from humans but not from the model.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx001-hidden-unicode",
+              "id": "MCPX001",
+              "name": "hidden-unicode",
+              "properties": {
+                "security-severity": "9.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "hidden-unicode"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'."
+              },
+              "help": {
+                "text": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection",
+                "markdown": "Tool metadata contains instructions aimed at the model: hidden tags, 'ignore previous instructions', or 'do not tell the user'.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx002-prompt-injection",
+              "id": "MCPX002",
+              "name": "prompt-injection",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "prompt-injection"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs)."
+              },
+              "help": {
+                "text": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access",
+                "markdown": "Tool metadata references credentials or private files (SSH keys, cloud credentials, MCP client configs).\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx003-sensitive-file-access",
+              "id": "MCPX003",
+              "name": "sensitive-file-access",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "sensitive-file-access"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Tool metadata tells the model to send data to a URL, email address, or network command."
+              },
+              "help": {
+                "text": "Tool metadata tells the model to send data to a URL, email address, or network command. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration",
+                "markdown": "Tool metadata tells the model to send data to a URL, email address, or network command.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx004-exfiltration",
+              "id": "MCPX004",
+              "name": "exfiltration",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "exfiltration"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "A tool's metadata tries to change how other tools (possibly on other servers) behave."
+              },
+              "help": {
+                "text": "A tool's metadata tries to change how other tools (possibly on other servers) behave. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing",
+                "markdown": "A tool's metadata tries to change how other tools (possibly on other servers) behave.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx005-tool-shadowing",
+              "id": "MCPX005",
+              "name": "tool-shadowing",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "tool-shadowing"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "A tool's definition changed since the baseline was recorded (rug pull)."
+              },
+              "help": {
+                "text": "A tool's definition changed since the baseline was recorded (rug pull). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed",
+                "markdown": "A tool's definition changed since the baseline was recorded (rug pull).\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx006-tool-changed",
+              "id": "MCPX006",
+              "name": "tool-changed",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "tool-changed"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Tool metadata issues imperative orders to the model ('you must first call...')."
+              },
+              "help": {
+                "text": "Tool metadata issues imperative orders to the model ('you must first call...'). How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language",
+                "markdown": "Tool metadata issues imperative orders to the model ('you must first call...').\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx007-directive-language",
+              "id": "MCPX007",
+              "name": "directive-language",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "directive-language"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read."
+              },
+              "help": {
+                "text": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload",
+                "markdown": "Tool metadata embeds a long base64/hex blob that a reviewer cannot read.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx008-encoded-payload",
+              "id": "MCPX008",
+              "name": "encoded-payload",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "encoded-payload"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Two servers expose a tool with the same name; a client may call the wrong one."
+              },
+              "help": {
+                "text": "Two servers expose a tool with the same name; a client may call the wrong one. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision",
+                "markdown": "Two servers expose a tool with the same name; a client may call the wrong one.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx009-name-collision",
+              "id": "MCPX009",
+              "name": "name-collision",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "name-collision"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Long runs of whitespace push text out of view in client approval dialogs."
+              },
+              "help": {
+                "text": "Long runs of whitespace push text out of view in client approval dialogs. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding",
+                "markdown": "Long runs of whitespace push text out of view in client approval dialogs.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx010-hidden-padding",
+              "id": "MCPX010",
+              "name": "hidden-padding",
+              "properties": {
+                "security-severity": "5.5",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "hidden-padding"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Unusually long tool description; long text is where poisoning payloads hide."
+              },
+              "help": {
+                "text": "Unusually long tool description; long text is where poisoning payloads hide. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description",
+                "markdown": "Unusually long tool description; long text is where poisoning payloads hide.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx011-oversized-description",
+              "id": "MCPX011",
+              "name": "oversized-description",
+              "properties": {
+                "security-severity": "3.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "oversized-description"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "fullDescription": {
+                "text": "Tool can execute code, delete data, or move money. Consider an mcpx policy."
+              },
+              "help": {
+                "text": "Tool can execute code, delete data, or move money. Consider an mcpx policy. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
+                "markdown": "Tool can execute code, delete data, or move money. Consider an mcpx policy.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
+              "id": "MCPX012",
+              "name": "high-risk-capability",
+              "properties": {
+                "security-severity": "1.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "high-risk-capability"
+              }
+            }
+          ],
+          "semanticVersion": "0.3.0",
+          "version": "0.3.0"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}
