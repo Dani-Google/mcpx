@@ -110,10 +110,12 @@ servers:
 
 func TestValidate_Headers(t *testing.T) {
 	cases := map[string]string{
-		"Host: evil":            "managed by the proxy",
-		"content-length: \"1\"": "managed by the proxy",
-		"\"Bad Header\": x":     "invalid header name",
-		"X-A: a\n      x-a: b":  "duplicate header",
+		"Host: evil":             "managed by the proxy",
+		"content-length: \"1\"":  "managed by the proxy",
+		"Proxy-Authorization: x": "managed by the proxy",
+		"proxy-authenticate: x":  "managed by the proxy",
+		"\"Bad Header\": x":      "invalid header name",
+		"X-A: a\n      x-a: b":   "duplicate header",
 	}
 	for hdr, want := range cases {
 		_, err := loadFromStringErr("servers:\n  - name: s\n    url: http://localhost:1\n    headers:\n      " + hdr + "\n")

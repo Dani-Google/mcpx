@@ -45,6 +45,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Config validation now rejects `Proxy-Authorization` and
+  `Proxy-Authenticate` in `servers[].headers`. These are hop-by-hop
+  headers: http and sse backends dropped them silently, and openapi
+  backends sent them to the upstream API.
+
 - Policy argument rules no longer round numbers through float64. Integers
   above 2^53 used to alias (`equals: "9007199254740992"` allowed
   `9007199254740993`) and 20-digit values lost digits. Numbers now compare by
