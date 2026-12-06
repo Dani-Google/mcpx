@@ -59,3 +59,9 @@ const (
 	// CodeInvalidToolCall: tools/call params are missing, wrong-typed, or have an empty name.
 	CodeInvalidToolCall Code = "invalid_tool_call"
 )
+
+// CodeRequestTooLarge: the request body is larger than limits.max_request_bytes.
+// The gateway refuses it with HTTP 413 before reading the rest of it, with or
+// without a policy or inspection. It is not a policy decision and no vector
+// can carry a body that size, so it is covered by Go tests.
+const CodeRequestTooLarge Code = "request_too_large"

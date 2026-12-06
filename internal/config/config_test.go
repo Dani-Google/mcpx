@@ -717,3 +717,27 @@ func TestLimitsValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestMaxRequestBytesLimit(t *testing.T) {
+	base := "servers:\n  - name: t\n    url: http://localhost:1\n"
+	if got := loadFromString(t, base).EffectiveLimits().MaxRequestBytes; got != 4<<20 {
+		t.Errorf("default = %d, want 4 MiB", got)
+	}
+	// Zero means the default, like every other limit; it is not "unlimited".
+	cfg := loadFromString(t, base+"limits:\n  max_request_bytes: 0\n")
+	if got := cfg.EffectiveLimits().MaxRequestBytes; got != DefaultMaxRequestBytes {
+		t.Errorf("0 = %d, want the default", got)
+	}
+	cfg = loadFromString(t, base+"limits:\n  max_request_bytes: 1024\n")
+	if got := cfg.EffectiveLimits().MaxRequestBytes; got != 1024 {
+		t.Errorf("1024 = %d", got)
+	}
+	for _, tc := range []struct{ body, want string }{
+		{"  max_request_bytes: -1\n", "limits.max_request_bytes must not be negative"},
+		{"  max_request_bytes: 9999999999999\n", "limits.max_request_bytes must be at most"},
+	} {
+		if _, err := loadFromStringErr(base + "limits:\n" + tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("err = %v, want containing %q", err, tc.want)
+		}
+	}
+}

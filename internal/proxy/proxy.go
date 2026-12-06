@@ -269,7 +269,14 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		httperr.Write(w, http.StatusNotFound, httperr.CodeUnknownServer, "unknown server: "+sn)
 		return
 	}
-	body, err := io.ReadAll(r.Body)
+	// LimitRequestBody has normally read and bounded the body already (so the
+	// rate limiter in front never sees an unbounded one); this keeps the
+	// gateway safe when it is used without that middleware.
+	body, tooBig, err := readRequestBody(w, r, g.limits.MaxRequestBytes)
+	if tooBig {
+		g.refuseTooLarge(w, r, sn, start)
+		return
+	}
 	if err != nil {
 		httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request body")
 		return

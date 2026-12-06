@@ -29,7 +29,17 @@ func New(cfg config.RateLimitConfig) *Limiter {
 	return l
 }
 
+// Middleware applies the global limit and then the per-tool limit.
 func (l *Limiter) Middleware() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return l.Global()(l.PerTool()(next))
+	}
+}
+
+// Global applies only the global limit. It never reads the request body, so
+// it can sit in front of a body size cap: a request over the limit is refused
+// before any of its body is read.
+func (l *Limiter) Global() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if !l.cfg.Enabled {
 			return next
@@ -40,7 +50,20 @@ func (l *Limiter) Middleware() func(http.Handler) http.Handler {
 				httperr.Write(w, http.StatusTooManyRequests, httperr.CodeRateLimited, "rate limit exceeded")
 				return
 			}
-			if l.cfg.PerTool && r.Body != nil {
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// PerTool applies only the per-tool limit. It reads the request body to find
+// the tool name, so put a body size cap in front of it.
+func (l *Limiter) PerTool() func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		if !l.cfg.Enabled || !l.cfg.PerTool {
+			return next
+		}
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Body != nil {
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					httperr.Write(w, http.StatusBadRequest, httperr.CodeBadRequest, "failed to read request")

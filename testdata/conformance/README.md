@@ -124,6 +124,8 @@ Decision `reject`:
 | `ambiguous_params` | `tools/call` params with duplicate or case-variant `name` or `arguments`, or a duplicate key at any depth | -32602 |
 | `invalid_tool_call` | `tools/call` params missing, wrong-typed, or with an empty or missing `name` | -32602 |
 
+One more code has no vector, because a vector cannot carry a body that large: `request_too_large`. The gateway answers HTTP 413 with JSON-RPC error `-32600` (id `null`) when a request body is over `limits.max_request_bytes` (default 4 MiB; exactly the limit is allowed). It is covered by Go tests in `internal/proxy/requestlimit_test.go`.
+
 ## Value rules the vectors pin down
 
 - Tool names, methods and argument names match exactly: no case folding, no

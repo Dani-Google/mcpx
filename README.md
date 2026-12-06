@@ -288,11 +288,12 @@ inspection:
   filter_tools_list: true   # hide policy-denied tools from tools/list responses
   tools_list_timeout: 30s   # max wait for a tools/list reply once headers arrive (default 30s; 0 or unset = 30s)
 
-limits:                            # caps on backend replies; every field optional, values shown are the defaults
+limits:                            # size caps; every field optional, values shown are the defaults
   max_tools_list_bytes: 16777216   # one tools/list reply (16 MiB)
   max_tools_per_server: 10000      # tools in one tools/list reply (enforced when inspection is on)
   max_response_bytes: 67108864     # any other non-streaming reply (64 MiB)
   max_sse_event_bytes: 16777216    # one server-sent event (16 MiB); a stream as a whole is not capped
+  max_request_bytes: 4194304       # one client request body (4 MiB); larger is refused with 413
 
 tracing:
   enabled: true
@@ -439,9 +440,9 @@ Each client sees its own filtered `tools/list`, audit entries carry the client n
 
 MCP Streamable HTTP responses (`Content-Type: text/event-stream`) stream through the gateway unbuffered - events reach the client as the backend emits them, and streams may outlive the server's write timeout. Request-side auth, policy, and rate limiting apply as usual. To keep the `tools/list` security guarantee, when inspection is enabled the gateway pins `tools/list` requests to JSON responses (rewrites `Accept`), so integrity pinning and list filtering cannot be bypassed by a streaming response. If a backend answers `tools/list` with an event stream anyway, the gateway reads it as it arrives and inspects the first JSON-RPC response whose id matches the request (first match wins; it stops there, so a stream that stays open does not hold the request). Anything it cannot inspect fails closed: a `Content-Encoding` other than `identity`, a status other than `200`, a body over 16 MiB or not complete within `inspection.tools_list_timeout` after the response headers arrive (default 30s; `0` or unset means 30s, negative is rejected), or a body that is not exactly one JSON-RPC response (batch, trailing data, missing `result`, `tools` not an array, invalid UTF-8, duplicate or case-variant keys). The client gets a JSON-RPC error with its request id (`502` for a `2xx` reply; a non-`2xx` reply keeps its status and headers, and passes as is when its body is a plain JSON-RPC error), and one audit entry records the block. What the client receives is always re-encoded from the filtered result. With inspection on, request bodies must be exactly one strictly parsed JSON-RPC message: batches, a byte order mark, trailing data, invalid UTF-8, duplicate keys, case-variant `jsonrpc`/`id`/`method`/`params` keys and ids such as `1e999` or longer than 64 characters are rejected with `400`. `tools/call` params with duplicate or case-variant `name`/`arguments` keys, or a duplicate key at any depth inside params, are rejected with `400` always, with or without inspection or a policy. Null request ids are rejected with `400` when inspection is on, a JSON reply whose id does not match the request is blocked, and a server-to-client request inside a `tools/list` stream is blocked at once. Stdio `tools/list` replies that fail inspection are blocked with `502`. Other methods still stream.
 
-#### Reply size limits
+#### Size limits
 
-A broken or malicious backend can send a huge `tools/list` or an event that never ends. The `limits:` block caps what the gateway accepts. Unset or `0` means the default; a negative value or one above 1 GiB is a config error, and a limit cannot be switched off.
+A broken or malicious backend can send a huge `tools/list` or an event that never ends. The `limits:` block caps what the gateway accepts, from a backend and from a client. Unset or `0` means the default; a negative value or one above 1 GiB is a config error, and a limit cannot be switched off.
 
 | Field | Default | Caps |
 |---|---|---|
@@ -449,6 +450,7 @@ A broken or malicious backend can send a huge `tools/list` or an event that neve
 | `max_tools_per_server` | 10000 | tools in one `tools/list` reply (needs `inspection.tool_integrity` or `filter_tools_list`, since the gateway only parses the list then) |
 | `max_response_bytes` | 64 MiB | any other non-streaming reply body |
 | `max_sse_event_bytes` | 16 MiB | one server-sent event; the stream itself may run as long as it likes |
+| `max_request_bytes` | 4 MiB | one client request body (see below) |
 
 What happens on a breach:
 
@@ -460,6 +462,8 @@ What happens on a breach:
 - A stdio backend that sends a line over the limit is stopped and started again on the next call. The line is never parsed, so the gateway can only tell which call it answered when one call is in flight; with several in flight, all of them fail with an error that says so. The line cap is the larger of `max_response_bytes` and `max_tools_list_bytes` (64 MiB by default), and the reply is then checked against the limit for its method.
 - `max_tools_per_server` is not enforced without inspection. The gateway logs a warning at startup when it is set and inspection is off.
 - `mcpx scan` always uses the default limits. They cannot be configured for it, and a `limits:` block in `mcpx.yaml` does not affect it. A server that breaks one is reported as not checked, never as clean.
+
+**Request bodies.** `max_request_bytes` applies to every request to `/mcp/<server>`, whatever the transport (HTTP, SSE, stdio, OpenAPI) and with policy and inspection on or off. A body of exactly the limit is allowed; one byte more is refused with `413`, a JSON-RPC error with a `null` id (the body is not read far enough to find the id) whose message starts with the reason code `request_too_large`, and an audit entry with `allowed: false` and the same reason. A declared `Content-Length` over the limit is refused without reading the body; a body with no length (chunked) is read up to the limit plus one byte and then refused. An oversized body is never forwarded, not even in part, and the connection is closed. The check runs after authentication and the global rate limiter, and before the per-tool rate limiter. So a request over the global rate limit is refused with `429` without its body being read, an oversized request still costs one global token (repeated oversized requests get `429`), and it never reaches the per-tool limiter, which needs the parsed body. The default is a behaviour change: a client that sent more than 4 MiB used to get through. MCP tool calls carry small JSON arguments; raise the limit if your tools take base64 files or images. The gateway never decompresses a request body, so the limit counts the bytes on the wire; a backend that decodes a `Content-Encoding` itself sees the decoded size, which the gateway cannot bound. With policy or inspection on, a compressed body is not valid JSON and is refused.
 
 The OpenAPI transport keeps its own `max_response_bytes` (per server, under `openapi:`).
 

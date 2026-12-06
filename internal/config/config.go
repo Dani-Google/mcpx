@@ -68,8 +68,9 @@ type Config struct {
 	// cacheable is per-server and does reload. Enabling it globally caches
 	// nothing on its own: every cached tool is opted in under servers[].cache.
 	Cache *CacheConfig `yaml:"cache"`
-	// Limits caps backend replies so a broken or malicious backend cannot
-	// exhaust memory. Unset fields take safe defaults; see EffectiveLimits.
+	// Limits caps client requests and backend replies so a broken or malicious
+	// client or backend cannot exhaust memory. Unset fields take safe
+	// defaults; see EffectiveLimits.
 	Limits *LimitsConfig `yaml:"limits"`
 
 	// loadStarted is when Load began reading the file; see LoadStarted.
@@ -84,14 +85,15 @@ const (
 	DefaultMaxToolsPerServer = 10000
 	DefaultMaxResponseBytes  = 64 << 20
 	DefaultMaxSSEEventBytes  = 16 << 20
+	DefaultMaxRequestBytes   = 4 << 20
 	// MaxLimitValue is the largest value a limit may take (1 GiB, or
 	// 1 billion tools), so a typo cannot turn a limit into no limit.
 	MaxLimitValue = 1 << 30
 )
 
-// LimitsConfig caps what the gateway buffers or forwards from a backend. Zero
-// or unset means the default; negative values and values above MaxLimitValue
-// are config errors. There is no way to switch a limit off.
+// LimitsConfig caps what the gateway buffers or forwards, from a backend or a
+// client. Zero or unset means the default; negative values and values above
+// MaxLimitValue are config errors. There is no way to switch a limit off.
 type LimitsConfig struct {
 	// MaxToolsListBytes caps the size of one tools/list reply (default 16 MiB).
 	MaxToolsListBytes int64 `yaml:"max_tools_list_bytes"`
@@ -105,6 +107,9 @@ type LimitsConfig struct {
 	// MaxSSEEventBytes caps one server-sent event on a streaming reply
 	// (default 16 MiB). The stream as a whole is not capped.
 	MaxSSEEventBytes int64 `yaml:"max_sse_event_bytes"`
+	// MaxRequestBytes caps one client request body (default 4 MiB). A larger
+	// body is refused with 413 before any of it reaches a backend.
+	MaxRequestBytes int64 `yaml:"max_request_bytes"`
 }
 
 // Limits is LimitsConfig with every default filled in.
@@ -113,6 +118,7 @@ type Limits struct {
 	MaxToolsPerServer int64
 	MaxResponseBytes  int64
 	MaxSSEEventBytes  int64
+	MaxRequestBytes   int64
 }
 
 // DefaultLimits returns the limits used when the config has no limits: block.
@@ -122,6 +128,7 @@ func DefaultLimits() Limits {
 		MaxToolsPerServer: DefaultMaxToolsPerServer,
 		MaxResponseBytes:  DefaultMaxResponseBytes,
 		MaxSSEEventBytes:  DefaultMaxSSEEventBytes,
+		MaxRequestBytes:   DefaultMaxRequestBytes,
 	}
 }
 
@@ -139,6 +146,7 @@ func (c *Config) EffectiveLimits() Limits {
 		{&l.MaxToolsPerServer, c.Limits.MaxToolsPerServer},
 		{&l.MaxResponseBytes, c.Limits.MaxResponseBytes},
 		{&l.MaxSSEEventBytes, c.Limits.MaxSSEEventBytes},
+		{&l.MaxRequestBytes, c.Limits.MaxRequestBytes},
 	} {
 		if f.v > 0 {
 			*f.dst = f.v
@@ -156,6 +164,7 @@ func (l *LimitsConfig) validate() error {
 		{"max_tools_per_server", l.MaxToolsPerServer},
 		{"max_response_bytes", l.MaxResponseBytes},
 		{"max_sse_event_bytes", l.MaxSSEEventBytes},
+		{"max_request_bytes", l.MaxRequestBytes},
 	} {
 		if f.v < 0 {
 			return fmt.Errorf("limits.%s must not be negative (got %d)", f.name, f.v)

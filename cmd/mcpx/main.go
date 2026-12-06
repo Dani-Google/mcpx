@@ -358,7 +358,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
 	}
 
-	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Rate Limit -> Gateway.
+	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
 	var handler http.Handler
 	if gw != nil {
 		handler = gw
@@ -368,8 +368,21 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		})
 	}
 
+	// Rate limiting is split around the body cap: the global limit runs first
+	// and never reads the body, so a throttled request costs no body read (and
+	// an oversized one still costs a token); the per-tool limit needs the
+	// parsed body, so it runs after the cap. gw is nil when the gateway failed
+	// to build, and then no body is read at all.
+	var rl *ratelimit.Limiter
 	if cfg.RateLimit != nil && cfg.RateLimit.Enabled {
-		handler = ratelimit.New(*cfg.RateLimit).Middleware()(handler)
+		rl = ratelimit.New(*cfg.RateLimit)
+		handler = rl.PerTool()(handler)
+	}
+	if gw != nil {
+		handler = gw.LimitRequestBody(handler)
+	}
+	if rl != nil {
+		handler = rl.Global()(handler)
 	}
 
 	if cfg.Auth != nil && cfg.Auth.Enabled {

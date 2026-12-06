@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `limits.max_request_bytes` caps one client request body. A body over the
+  limit is refused with `413`, a JSON-RPC error and the new reason code
+  `request_too_large`, and is audit-logged; an oversized body is never
+  forwarded, even in part. It applies on every transport, with policy and
+  inspection on or off. It runs after the global rate limiter (a throttled
+  request is refused without reading its body, and an oversized one costs a
+  token) and before the per-tool limiter. Exactly
+  the limit is allowed. Same rules as the other limits: `0` or unset means
+  the default, negative or above 1 GiB is a config error (#78).
+
+### Changed
+
+- **Behaviour change:** client request bodies are now capped at 4 MiB by
+  default (`limits.max_request_bytes`). Before, the gateway buffered a body of
+  any size. A client that sends more, such as base64 files in tool arguments,
+  now gets `413` until the limit is raised (#78).
+
 ### Fixed
 
 - Policy argument rules no longer round numbers through float64. Integers

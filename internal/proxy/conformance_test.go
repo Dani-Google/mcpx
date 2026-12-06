@@ -51,6 +51,7 @@ var knownCodes = map[policy.Code]string{
 	policy.CodeInvalidID:            "invalid_id",
 	policy.CodeAmbiguousParams:      "ambiguous_params",
 	policy.CodeInvalidToolCall:      "invalid_tool_call",
+	policy.CodeRequestTooLarge:      "request_too_large",
 }
 
 type vectorFile struct {
@@ -236,7 +237,9 @@ func TestConformanceCodesAreStable(t *testing.T) {
 		// params_unparseable is the policy engine's own second line of
 		// defence; the gateway screens such requests first (invalid_tool_call),
 		// so only a direct Evaluate caller can see it. See policy tests.
-		if code == policy.CodeParamsUnparseable {
+		// request_too_large is about body size, which a vector cannot carry;
+		// see requestlimit_test.go.
+		if code == policy.CodeParamsUnparseable || code == policy.CodeRequestTooLarge {
 			continue
 		}
 		if !used[string(code)] {
