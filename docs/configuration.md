@@ -1,6 +1,6 @@
 # Configuration
 
-mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
+mcpx reads one YAML file, `mcpx.yaml` by default (`-c` picks another). Every section is optional. This page covers the file as a whole and the settings that are not about policy or transports. Keys are checked: an unknown or misspelled key (for example `deny_toolz`) stops the load with an error that names the key and its line, so a typo cannot silently switch off a setting. This includes a top-level key used only to hold a YAML anchor (`x-defaults: &d`): define the anchor on a real key instead, for example on the first server (`- &base`), and reuse it with `<<: *base`. `mcpx scan` reads an `mcpx.yaml` the same way. Related pages: [policy and tool integrity](policy.md), [transports and size limits](transports.md), [observability](observability.md).
 
 ## Full example
 
@@ -330,4 +330,4 @@ the restricted mode the default. `mcpx scan --clean-env` applies the same
 restriction to the servers a scan starts (a server taken from an mcpx config
 also honours its own `inherit_env`).
 
-`env_allow` takes exact names, not patterns (a name with `*` or `?` is a config error). The command itself is looked up on the gateway's `PATH`; a `PATH` you set in `env` is what the child sees. The config is not checked for unknown keys, so a misspelled `inherit_env` is ignored and the child inherits everything: after changing it, check the child with a test server that prints its environment.
+`env_allow` takes exact names, not patterns (a name with `*` or `?` is a config error). The command itself is looked up on the gateway's `PATH`; a `PATH` you set in `env` is what the child sees. A misspelled `inherit_env` is an unknown key and fails the load. After changing these settings, check the child with a test server that prints its environment.

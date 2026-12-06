@@ -843,7 +843,13 @@ func load(path string, skipSpecFetch bool) (*Config, error) {
 		skipSpecFetch: skipSpecFetch,
 	}
 
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	// Unknown keys are errors: in a security gateway a typo such as
+	// deny_toolz must not silently leave a tool callable (#82). Only the
+	// first YAML document is read, as yaml.Unmarshal did; an empty file
+	// (io.EOF) keeps the defaults.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parsing config file: %w", err)
 	}
 
