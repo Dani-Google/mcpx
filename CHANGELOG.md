@@ -15,6 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   entry: the peer). Without it the header is never read. Bad entries fail at
   load. The `Forwarded` header is not supported. Backend `X-Forwarded-*`
   handling is unchanged.
+- `mcpx --help` now lists the commands (`scan`, `version`, `help`) before the
+  gateway flags, and `mcpx help` and `mcpx version` work as commands.
+  An unknown first word such as `mcpx validate` or a typo like `mcpx scna` now
+  prints `unknown command`, the usage, and exits with status 2. Before, it
+  started the gateway and failed with `failed to load config`.
 - `ops.require_auth` (default `false`): puts `/health`, `/servers` and `/metrics`
   behind the same auth as `/mcp/` (bearer, API key or OAuth), so they return
   `401` without credentials. The default keeps them open, which is what a

@@ -101,6 +101,8 @@ The mock offers three tools: `echo`, `read_file` and `dangerous_delete`.
 ./mcpx -c examples/demo.yaml        # gateway on :8080
 ```
 
+Run `mcpx --help` (or `mcpx help`) to list the commands and gateway flags.
+
 [`examples/demo.yaml`](examples/demo.yaml) forwards `/mcp/demo` to the mock and denies `dangerous_delete`.
 
 **3. Talk to the mock through the gateway.** In a second terminal:

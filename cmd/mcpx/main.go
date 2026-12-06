@@ -8,8 +8,9 @@
 //	mcpx -c mcpx.yaml
 //	mcpx -c mcpx.yaml -watch          # hot-reload on file change
 //	mcpx -c mcpx.yaml -watch-interval 5s
-//	mcpx --version
+//	mcpx --version                    # or: mcpx version
 //	mcpx scan                         # scan local MCP client configs for tool poisoning
+//	mcpx help                         # list commands and flags
 //
 // Send SIGHUP to the running process to force a reload at any time.
 package main
@@ -57,18 +58,23 @@ var (
 )
 
 func main() {
-	// Subcommands. The gateway itself keeps its flag-only interface.
-	if len(os.Args) > 1 && os.Args[1] == "scan" {
-		os.Exit(runScan(os.Args[2:], os.Stdout, os.Stderr))
-	}
-
 	// CLI flags
 	configPath := flag.String("c", "mcpx.yaml", "path to config file")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.BoolVar(showVersion, "v", false, "print version and exit (shorthand)")
 	watchFlag := flag.Bool("watch", false, "watch config file and hot-reload on change")
 	watchInterval := flag.Duration("watch-interval", 2*time.Second, "config file poll interval when -watch is set")
+	flag.Usage = func() { writeUsage(os.Stderr) }
+
+	// Subcommands (scan, help, version). The gateway itself keeps its
+	// flag-only interface; an unknown bare word is an error, not a gateway start.
+	if handled, code := dispatchCommand(os.Args[1:], os.Stdout, os.Stderr, writeUsage); handled {
+		os.Exit(code)
+	}
 	flag.Parse()
+	if rejectExtraArgs(flag.Args(), os.Stderr, writeUsage) {
+		os.Exit(cliExitUsage)
+	}
 
 	if *showVersion {
 		fmt.Println(versionString())
