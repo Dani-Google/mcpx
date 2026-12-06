@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
+
+	"github.com/rohitgollarahalli/mcpx/internal/config"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +57,8 @@ func helperMain() {
 			reply(initCount)
 		case "test/notifyCount":
 			reply(notifyCount)
+		case "test/env":
+			reply(os.Environ())
 		case "test/crash":
 			os.Exit(1)
 		case "test/sleep":
@@ -356,5 +361,100 @@ func TestOversizedReplyNamesLimit(t *testing.T) {
 	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/big","params":100000}`))
 	if !errors.Is(err, ErrReplyTooLarge) || !strings.Contains(err.Error(), "limits.max_tools_list_bytes") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func childEnvNames(t *testing.T, cfg Config) map[string]string {
+	t.Helper()
+	c := NewClient("envtest", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	var env []string
+	if err := json.Unmarshal(call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/env"}`)["result"], &env); err != nil {
+		t.Fatalf("decode env: %v", err)
+	}
+	m := map[string]string{}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		m[k] = v
+	}
+	return m
+}
+
+func TestChildSeesGatewayEnvByDefault(t *testing.T) {
+	t.Setenv("MCPX_TEST_GATEWAY_SECRET", "s3cret")
+	if got := childEnvNames(t, helperConfig(t))["MCPX_TEST_GATEWAY_SECRET"]; got != "s3cret" {
+		t.Fatalf("default mode must keep inheriting; got %q", got)
+	}
+}
+
+func TestCleanEnvHidesGatewayVariables(t *testing.T) {
+	t.Setenv("MCPX_TEST_GATEWAY_SECRET", "s3cret")
+	t.Setenv("MCPX_TEST_ALLOWED", "ok")
+	cfg := helperConfig(t)
+	cfg.CleanEnv = true
+	cfg.EnvAllow = []string{"MCPX_TEST_ALLOWED"}
+	got := childEnvNames(t, cfg)
+	if _, leaked := got["MCPX_TEST_GATEWAY_SECRET"]; leaked {
+		t.Fatal("gateway secret reached the child")
+	}
+	if got["MCPX_TEST_ALLOWED"] != "ok" {
+		t.Fatalf("env_allow variable missing: %v", got)
+	}
+	if got["MCPX_STDIO_HELPER"] != "1" {
+		t.Fatal("configured env missing")
+	}
+	if got["PATH"] == "" {
+		t.Fatal("PATH should pass through")
+	}
+}
+
+func TestChildEnv(t *testing.T) {
+	parent := []string{"PATH=/bin", "HOME=/h", "TOKEN=t", "EXTRA=e", "EMPTYPATH_TEST=1"}
+	tests := []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{"inherit", Config{}, parent},
+		{"inherit with override", Config{Env: map[string]string{"TOKEN": "x"}}, []string{"PATH=/bin", "HOME=/h", "EXTRA=e", "EMPTYPATH_TEST=1", "TOKEN=x"}},
+		{"clean", Config{CleanEnv: true}, []string{"PATH=/bin", "HOME=/h"}},
+		{"clean allow", Config{CleanEnv: true, EnvAllow: []string{"EXTRA"}}, []string{"PATH=/bin", "HOME=/h", "EXTRA=e"}},
+		{"clean override PATH", Config{CleanEnv: true, Env: map[string]string{"PATH": "/opt"}}, []string{"HOME=/h", "PATH=/opt"}},
+		{"clean explicit empty value", Config{CleanEnv: true, Env: map[string]string{"HOME": ""}}, []string{"PATH=/bin", "HOME="}},
+		{"clean allowlist ignores prefix lookalikes", Config{CleanEnv: true, EnvAllow: []string{"TOKE"}}, []string{"PATH=/bin", "HOME=/h"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ChildEnv(tt.cfg, parent)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+	// PATH unset in the parent stays unset: nothing is invented.
+	if got := ChildEnv(Config{CleanEnv: true}, []string{"HOME=/h", "X=1"}); !reflect.DeepEqual(got, []string{"HOME=/h"}) {
+		t.Fatalf("got %v", got)
+	}
+	// A value containing '=' survives.
+	if got := ChildEnv(Config{CleanEnv: true}, []string{"PATH=/a=b"}); !reflect.DeepEqual(got, []string{"PATH=/a=b"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestEnsureTreatsEmptyEnvAllowAsAbsent(t *testing.T) {
+	m := NewManager()
+	defer m.CloseAll()
+	a := m.Ensure("x", FromServerConfig(config.ServerConfig{Command: "c", EnvAllow: []string{}}))
+	b := m.Ensure("x", FromServerConfig(config.ServerConfig{Command: "c"}))
+	if a != b {
+		t.Fatal("empty env_allow vs absent restarted the child")
+	}
+}
+
+func TestChildEnvCleanNeverNil(t *testing.T) {
+	got := ChildEnv(Config{CleanEnv: true}, []string{"SECRET_TOKEN=x"})
+	if got == nil || len(got) != 0 {
+		t.Fatalf("got %#v, want empty non-nil slice (nil would make exec inherit the gateway environment)", got)
 	}
 }

@@ -25,6 +25,8 @@ type Server struct {
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"-"` // never serialized: often holds credentials
 	Dir       string            `json:"-"`
+	CleanEnv  bool              `json:"-"` // stdio: start from a minimal environment
+	EnvAllow  []string          `json:"-"` // stdio: extra variables kept when CleanEnv is set
 	URL       string            `json:"url,omitempty"`
 	Headers   map[string]string `json:"-"` // never serialized: often holds credentials
 	// Skip, when set, explains why the server cannot be scanned (an
@@ -201,6 +203,7 @@ func loadMCPXConfig(path string) ([]Server, error) {
 		case "stdio":
 			s.Transport = "stdio"
 			s.Command, s.Args, s.Env, s.Dir = sc.Command, sc.Args, sc.Env, sc.WorkDir
+			s.CleanEnv, s.EnvAllow = sc.InheritEnv != nil && !*sc.InheritEnv, sc.EnvAllow
 		case "openapi":
 			s.Transport = "http"
 			s.URL = sc.URL

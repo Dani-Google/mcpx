@@ -27,6 +27,9 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,9 +62,15 @@ var ErrReplyTooLarge = errors.New("backend reply exceeds the size limit")
 
 // Config describes how to spawn and talk to a stdio MCP server.
 type Config struct {
-	Command        string
-	Args           []string
-	Env            map[string]string // appended to the parent environment
+	Command string
+	Args    []string
+	Env     map[string]string // set in the child; overrides inherited values
+	// CleanEnv starts the child from a minimal environment (see BaseEnvNames
+	// and EnvAllow) instead of the gateway's whole environment.
+	CleanEnv bool
+	// EnvAllow names extra variables copied from the gateway's environment
+	// when CleanEnv is set. Ignored otherwise.
+	EnvAllow       []string
 	Dir            string
 	RequestTimeout time.Duration // per-request reply deadline (default 30s)
 	// MaxLineBytes caps one JSON-RPC message from the child (default 16 MiB).
@@ -75,10 +84,17 @@ type Config struct {
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
 func FromServerConfig(sc config.ServerConfig) Config {
+	// Empty and absent are the same: otherwise a reload that only turns
+	// `env_allow: []` into no key would restart a healthy child.
+	if len(sc.EnvAllow) == 0 {
+		sc.EnvAllow = nil
+	}
 	return Config{
 		Command:        sc.Command,
 		Args:           sc.Args,
 		Env:            sc.Env,
+		CleanEnv:       sc.InheritEnv != nil && !*sc.InheritEnv,
+		EnvAllow:       sc.EnvAllow,
 		Dir:            sc.WorkDir,
 		RequestTimeout: time.Duration(sc.RequestTimeout),
 	}
@@ -282,10 +298,7 @@ func (c *Client) ensureStartedLocked() error {
 
 	cmd := exec.Command(c.cfg.Command, c.cfg.Args...) //nolint:gosec // operator-supplied config path/command
 	cmd.Dir = c.cfg.Dir
-	cmd.Env = os.Environ()
-	for k, v := range c.cfg.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = ChildEnv(c.cfg, os.Environ())
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		c.lastErr = err
@@ -572,4 +585,65 @@ func (m *Manager) CloseAll() {
 		}(c)
 	}
 	wg.Wait()
+}
+
+// BaseEnvNames are the variables a CleanEnv child still gets from the
+// gateway, so that interpreters and package runners (npx, uvx, python) can
+// find their tools and a home directory. The Windows entries are what
+// processes there need to start at all.
+func BaseEnvNames() []string {
+	names := []string{"PATH", "HOME"}
+	if runtime.GOOS == "windows" {
+		names = append(names, "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
+	}
+	return names
+}
+
+// ChildEnv builds the child's environment from parent (os.Environ form).
+// Without CleanEnv it is the whole parent environment. With it, only the
+// base names and cfg.EnvAllow are kept. Entries in cfg.Env are added last
+// and replace an inherited variable of the same name (case-insensitively on
+// Windows). Variables unset in the parent stay unset.
+func ChildEnv(cfg Config, parent []string) []string {
+	// Never nil: exec treats a nil Env as "inherit everything", which would
+	// defeat CleanEnv when nothing survives the filter.
+	env := []string{}
+	if !cfg.CleanEnv {
+		env = append(env, parent...)
+	} else {
+		keep := map[string]bool{}
+		for _, n := range append(BaseEnvNames(), cfg.EnvAllow...) {
+			keep[envKey(n)] = true
+		}
+		for _, kv := range parent {
+			name, _, ok := strings.Cut(kv, "=")
+			if ok && name != "" && keep[envKey(name)] {
+				env = append(env, kv)
+			}
+		}
+	}
+	keys := make([]string, 0, len(cfg.Env))
+	for k := range cfg.Env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		// Drop an inherited entry with the same name so the override is
+		// unambiguous whatever the platform's duplicate rule is.
+		kept := env[:0]
+		for _, kv := range env {
+			if name, _, _ := strings.Cut(kv, "="); envKey(name) != envKey(k) {
+				kept = append(kept, kv)
+			}
+		}
+		env = append(kept, k+"="+cfg.Env[k])
+	}
+	return env
+}
+
+func envKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
 }

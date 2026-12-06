@@ -26,6 +26,10 @@ servers:
     transport: stdio
     command: npx
     args: ["-y", "@modelcontextprotocol/server-github"]
+    # Start the child with only PATH, HOME and the env below, so it cannot
+    # read the gateway's other variables (tokens, cloud credentials).
+    inherit_env: false
+    env_allow: []            # extra gateway variables to pass on, e.g. [LANG, HTTPS_PROXY]
     env:
       GITHUB_PERSONAL_ACCESS_TOKEN: "ghp_your_token_here"
     policy:

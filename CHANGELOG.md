@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Stdio servers: `inherit_env: false` starts the child with only `PATH`,
+  `HOME` (and the few variables Windows needs), the names in the new
+  `env_allow` list, and the server's `env`, instead of the gateway's whole
+  environment. The default is unchanged. `mcpx scan --clean-env` does the
+  same for scanned stdio servers (#88).
+
 - `limits.max_request_bytes` caps one client request body. A body over the
   limit is refused with `413`, a JSON-RPC error and the new reason code
   `request_too_large`, and is audit-logged; an oversized body is never

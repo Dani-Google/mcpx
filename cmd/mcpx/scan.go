@@ -31,7 +31,9 @@ their tools, and check every tool definition for poisoning, prompt
 injection, hidden Unicode, exfiltration, shadowing, and rug pulls.
 
 The scanner runs only the MCP handshake and tools/list; it never calls a
-tool. stdio servers are started the way your client starts them.
+tool. stdio servers are started the way your client starts them (with
+--clean-env, with only PATH, HOME and their own env entries; a server taken
+from an mcpx config also keeps its own env_allow).
 
 Exit status: 0 clean, 1 a finding at or above --fail-on, 2 an error,
 including no configs found or a server that could not be scanned (so a
@@ -52,6 +54,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	emitConfig := fs.Bool("emit-config", false, "write an mcpx.yaml that fronts the scanned servers and denies high/critical tools, instead of a report")
 	timeout := fs.Duration("timeout", 45*time.Second, "per-request timeout for each server")
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
+	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
 	noColor := fs.Bool("no-color", false, "disable colored text output")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, scanUsage)
@@ -110,6 +113,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		Concurrency:    *concurrency,
 		Baseline:       *baseline,
 		UpdateBaseline: *updateBaseline,
+		CleanEnv:       *cleanEnv,
 		Version:        version,
 	}
 	// Live progress only for a human watching a terminal; it goes to stderr

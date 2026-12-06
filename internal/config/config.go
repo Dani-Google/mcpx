@@ -294,12 +294,17 @@ type ServerConfig struct {
 	// Stdio transport: the gateway spawns Command as a child process and
 	// speaks newline-delimited JSON-RPC over its stdin/stdout. One shared
 	// process serves all gateway clients.
-	Command        string            `yaml:"command"`         // stdio only: executable to spawn
-	Args           []string          `yaml:"args"`            // stdio only: arguments for Command
-	Env            map[string]string `yaml:"env"`             // stdio only: extra environment for the child (values may use secret references)
-	WorkDir        string            `yaml:"workdir"`         // stdio only: working directory for the child
-	RequestTimeout Duration          `yaml:"request_timeout"` // stdio/openapi: per-request deadline (default 30s)
-	Policy         *Policy           `yaml:"policy"`
+	Command string            `yaml:"command"` // stdio only: executable to spawn
+	Args    []string          `yaml:"args"`    // stdio only: arguments for Command
+	Env     map[string]string `yaml:"env"`     // stdio only: extra environment for the child (values may use secret references)
+	// InheritEnv, when false, starts the child from a minimal environment
+	// (PATH, HOME, plus EnvAllow and Env) instead of the gateway's whole
+	// environment. Unset or true keeps today's behavior.
+	InheritEnv     *bool    `yaml:"inherit_env"`     // stdio only
+	EnvAllow       []string `yaml:"env_allow"`       // stdio only: variable names to copy from the gateway when inherit_env is false
+	WorkDir        string   `yaml:"workdir"`         // stdio only: working directory for the child
+	RequestTimeout Duration `yaml:"request_timeout"` // stdio/openapi: per-request deadline (default 30s)
+	Policy         *Policy  `yaml:"policy"`
 	// Cache names the tools on this server whose responses may be cached.
 	// Ignored unless the top-level cache section is enabled.
 	Cache *ServerCacheConfig `yaml:"cache"`
@@ -870,6 +875,9 @@ func (c *Config) Validate() error {
 			if srv.Command != "" {
 				return fmt.Errorf("server %q: command is only valid with transport \"stdio\"", srv.Name)
 			}
+			if srv.InheritEnv != nil || len(srv.EnvAllow) > 0 {
+				return fmt.Errorf("server %q: inherit_env and env_allow are only valid with transport \"stdio\"", srv.Name)
+			}
 			if err := validateHeaders(srv.Headers, fmt.Sprintf("server %q: headers", srv.Name)); err != nil {
 				return err
 			}
@@ -901,6 +909,14 @@ func (c *Config) Validate() error {
 				if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
 					return fmt.Errorf("server %q: env: invalid entry %q (names must be non-empty without '=' or NUL; values must not contain NUL)", srv.Name, k)
 				}
+			}
+			for _, k := range srv.EnvAllow {
+				if k == "" || strings.ContainsAny(k, "=*?\x00") {
+					return fmt.Errorf("server %q: env_allow: invalid name %q (exact names only: non-empty, without '=', wildcards or NUL)", srv.Name, k)
+				}
+			}
+			if len(srv.EnvAllow) > 0 && (srv.InheritEnv == nil || *srv.InheritEnv) {
+				return fmt.Errorf("server %q: env_allow has no effect unless inherit_env is false", srv.Name)
 			}
 		case "openapi":
 			if err := c.validateOpenAPIServer(i); err != nil {
@@ -1061,8 +1077,8 @@ func (c *Config) validateOpenAPIServer(i int) error {
 	if o == nil || o.Spec == "" {
 		return fmt.Errorf("server %q: openapi.spec is required with transport \"openapi\"", srv.Name)
 	}
-	if srv.Command != "" || len(srv.Args) > 0 || len(srv.Env) > 0 || srv.WorkDir != "" {
-		return fmt.Errorf("server %q: command, args, env and workdir are only valid with transport \"stdio\"", srv.Name)
+	if srv.Command != "" || len(srv.Args) > 0 || len(srv.Env) > 0 || srv.WorkDir != "" || srv.InheritEnv != nil || len(srv.EnvAllow) > 0 {
+		return fmt.Errorf("server %q: command, args, env, inherit_env, env_allow and workdir are only valid with transport \"stdio\"", srv.Name)
 	}
 	if o.MaxResponseBytes < 0 {
 		return fmt.Errorf("server %q: openapi.max_response_bytes must not be negative", srv.Name)

@@ -36,6 +36,7 @@ Try it on the bundled malicious demo servers: `go run ./cmd/mcpx scan examples/s
 ```bash
 mcpx scan ~/.cursor/mcp.json                 # scan one config (JSON, JSONC, or an mcpx.yaml)
 mcpx scan --baseline .mcpx-baseline.json     # pin tool hashes; later scans flag rug pulls
+mcpx scan --clean-env                       # start stdio servers with only PATH, HOME and their own env
 mcpx scan --format json                      # machine-readable output
 mcpx scan --format sarif > mcpx.sarif        # GitHub code scanning / any SARIF viewer
 mcpx scan --fail-on medium                   # CI gate (exit 1 at or above this severity)

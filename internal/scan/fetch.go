@@ -55,6 +55,8 @@ func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clien
 			Command:        s.Command,
 			Args:           s.Args,
 			Env:            s.Env,
+			CleanEnv:       s.CleanEnv,
+			EnvAllow:       s.EnvAllow,
 			Dir:            s.Dir,
 			RequestTimeout: timeout,
 			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),

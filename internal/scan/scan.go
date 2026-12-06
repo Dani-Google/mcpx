@@ -43,6 +43,10 @@ type Options struct {
 	// Limits caps what a server may send back (tool count, reply sizes).
 	// The zero value means config.DefaultLimits().
 	Limits config.Limits
+	// CleanEnv starts every stdio server from a minimal environment (PATH,
+	// HOME and the server's own env), so a scanned server cannot read the
+	// scanner's variables.
+	CleanEnv bool
 	// Version is reported to servers as the client version.
 	Version string
 	// Progress, if set, is called as each server finishes.
@@ -76,6 +80,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		return nil, err
 	}
 	uniqueNames(servers)
+	if opts.CleanEnv {
+		for i := range servers {
+			servers[i].CleanEnv = true
+		}
+	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 45 * time.Second
 	}

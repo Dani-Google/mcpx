@@ -81,6 +81,7 @@ servers:
     args: ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
     env:                    # extra environment for the child
       LOG_LEVEL: info
+    inherit_env: false      # optional: child gets only PATH, HOME and env (see below)
     workdir: /data          # optional working directory
     request_timeout: 30s    # per-request reply deadline (default 30s)
     policy:
@@ -88,6 +89,8 @@ servers:
 ```
 
 One shared child process serves all gateway clients: it is spawned lazily on first request, respawned (with backoff) if it crashes, and retired when its config entry changes or disappears. Request IDs are rewritten internally so concurrent clients never collide, and the MCP `initialize` handshake is cached - later clients get the cached result, and the handshake is replayed automatically after a respawn so existing sessions keep working. Children survive config hot-reloads that leave their entry untouched, and a graceful gateway shutdown closes their stdin (killing only those that linger).
+
+By default the child inherits the gateway's whole environment, including the gateway token and credentials meant for other servers. Set `inherit_env: false` to give it only `PATH`, `HOME`, the names in `env_allow` and its own `env`. Details in [Configuration](configuration.md#stdio-child-environment).
 
 Notifications return `202 Accepted` (mirroring the Streamable HTTP spec). Server-initiated messages (sampling, log notifications) are dropped with a log line - there is no single addressable client on a shared gateway.
 

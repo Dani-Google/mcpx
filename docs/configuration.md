@@ -142,6 +142,8 @@ servers:
     args: ["-y", "some-mcp-server"]
     env:
       API_KEY: ${env:SOME_API_KEY}     # stdio servers get secrets via env
+    inherit_env: false                 # child sees only PATH, HOME, env_allow and env above
+    env_allow: [LANG]                  # optional: gateway variables to pass through
 
 auth:
   enabled: true
@@ -252,3 +254,27 @@ Entries are keyed by **server + tool + client identity + canonical arguments**, 
 Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. A waiter whose client disconnects stops waiting instead of outliving its request.
 
 Because a hit costs the backend nothing, the cache sits *in front of* the circuit breaker: cached tools keep answering while a backend is down.
+
+### Stdio child environment
+
+By default a stdio server is started with the gateway's whole environment plus
+its `env` entries, so it can read every variable the gateway can (the gateway
+token, `${env:...}` credentials meant for other servers, cloud keys). To
+prevent that, set `inherit_env: false` on the server. The child then gets only:
+
+- `PATH` and `HOME` (plus the variables Windows processes need to start:
+  `SYSTEMROOT`, `SYSTEMDRIVE`, `COMSPEC`, `PATHEXT`, `TEMP`, `TMP`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`), copied from the gateway if set;
+- the names listed in `env_allow`, copied from the gateway if set;
+- the entries in `env`, which replace an inherited variable of the same name
+  (case-insensitively on Windows).
+
+`env_allow` is an error unless `inherit_env` is `false`, and both are only
+valid with `transport: stdio`. Changing either restarts the child on reload.
+A variable that is unset in the gateway stays unset in the child. The default
+(`inherit_env` unset or `true`) is unchanged for now; a later release may make
+the restricted mode the default. `mcpx scan --clean-env` applies the same
+restriction to the servers a scan starts (a server taken from an mcpx config
+also honours its own `inherit_env`).
+
+`env_allow` takes exact names, not patterns (a name with `*` or `?` is a config error). The command itself is looked up on the gateway's `PATH`; a `PATH` you set in `env` is what the child sees. The config is not checked for unknown keys, so a misspelled `inherit_env` is ignored and the child inherits everything: after changing it, check the child with a test server that prints its environment.

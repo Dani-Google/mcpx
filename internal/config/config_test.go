@@ -152,6 +152,50 @@ servers:
 			wantErr: "command is only valid",
 		},
 		{
+			name: "clean env with allowlist",
+			yaml: `
+servers:
+  - name: fs
+    transport: stdio
+    command: npx
+    inherit_env: false
+    env_allow: [LANG, HTTPS_PROXY]
+`,
+		},
+		{
+			name: "env_allow needs inherit_env false",
+			yaml: `
+servers:
+  - name: fs
+    transport: stdio
+    command: npx
+    env_allow: [LANG]
+`,
+			wantErr: "env_allow has no effect",
+		},
+		{
+			name: "env_allow rejects bad name",
+			yaml: `
+servers:
+  - name: fs
+    transport: stdio
+    command: npx
+    inherit_env: false
+    env_allow: ["A=B"]
+`,
+			wantErr: "env_allow: invalid name",
+		},
+		{
+			name: "http forbids inherit_env",
+			yaml: `
+servers:
+  - name: web
+    url: http://localhost:3001
+    inherit_env: false
+`,
+			wantErr: "inherit_env and env_allow are only valid",
+		},
+		{
 			name: "negative request_timeout rejected",
 			yaml: `
 servers:
