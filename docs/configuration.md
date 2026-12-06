@@ -240,6 +240,8 @@ rate_limit:
 
 A request over a limit gets `429` with a `Retry-After: 1` header. The global limit protects all backends and runs before the request body is read. The per-tool limit has to parse the body to find the tool name, so it runs after the [request size limit](transports.md#size-limits).
 
+The per-tool limit is keyed by the tool name in the request, across all servers, and the name comes from the client. To keep memory bounded, mcpx keeps at most 1,024 tool names with a bucket of their own. When that table is full, mcpx drops the entries whose bucket has refilled (an idle bucket behaves exactly like a new one, so no decision changes), at most once a second. A name that still finds no room, or a name longer than 128 bytes (the MCP spec says tool names should be 1 to 128 characters from an ASCII set), shares one overflow bucket with the same `tool_rps` and `tool_burst`. So a client that sends many made-up names gets one shared bucket, not a fresh burst per name, and names it sent once and then dropped stop taking up room. A client that keeps 1,024 buckets busy can still push a tool called for the first time into the overflow bucket; the global `rps` limit (required when rate limiting is on) bounds how much it can send. Buckets start full again on every config reload.
+
 ## CORS
 
 Browser-based MCP clients need CORS headers. Configure them with:

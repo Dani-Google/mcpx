@@ -110,6 +110,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `rate_limit.per_tool` no longer creates a limiter for every tool name a
+  client sends. At most 1,024 names get their own bucket; when the table is
+  full, buckets that have refilled are dropped (at most once a second), and
+  names that still find no room, or are over 128 bytes, share one overflow
+  bucket using `tool_rps` and `tool_burst`. Before, a client could grow
+  memory without bound and get a fresh burst by sending a new name each
+  time. The 429 message no longer echoes a tool name longer than 128 bytes in
+  full. (#109)
 - Stdio backends: the audit entry for a successful call said `allowed: false`.
   It now says `allowed: true` (found while adding tool result inspection).
 - Config validation now rejects `Proxy-Authorization` and
