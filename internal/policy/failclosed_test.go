@@ -82,3 +82,39 @@ func TestEvaluate_EmptyPolicyAllowsUnparseableCall(t *testing.T) {
 		t.Errorf("empty policy denied: %s", res.Reason)
 	}
 }
+
+// Every denial carries a stable reason code next to its human-readable text.
+func TestEvaluate_DenialCodes(t *testing.T) {
+	eq := "ok"
+	e := policy.New([]config.ServerConfig{
+		{Name: "ro", Policy: &config.Policy{ReadOnly: true}},
+		{Name: "deny", Policy: &config.Policy{DenyTools: []string{"rm"}}},
+		{Name: "allow", Policy: &config.Policy{AllowTools: []string{"ls"}}},
+		{Name: "rules", Policy: &config.Policy{ToolRules: map[string]config.ToolRule{"t": {Args: map[string]config.ArgRule{"a": {Equals: &eq, Required: true}}}}}},
+	}, map[string]config.ClientConfig{"alice": {Servers: map[string]*config.Policy{"allow": {DenyTools: []string{"ls"}}}}})
+	call := func(params string) *mcp.Request {
+		return &mcp.Request{Method: mcp.MethodToolsCall, Params: json.RawMessage(params)}
+	}
+	for _, c := range []struct {
+		server, client, params string
+		want                   policy.Code
+	}{
+		{"ro", "", `{"name":"ls"}`, policy.CodeReadOnly},
+		{"deny", "", `{"name":"rm"}`, policy.CodeToolDenied},
+		{"allow", "", `{"name":"rm"}`, policy.CodeToolNotAllowed},
+		{"allow", "alice", `{"name":"ls"}`, policy.CodeToolDenied},
+		{"deny", "", `{"name":5}`, policy.CodeParamsUnparseable},
+		{"rules", "", `{"name":"t","arguments":{}}`, policy.CodeArgRequired},
+		{"rules", "", `{"name":"t","arguments":{"a":"bad"}}`, policy.CodeArgRuleViolated},
+		{"rules", "", `{"name":"t","arguments":{"a":[1]}}`, policy.CodeArgNonScalar},
+		{"rules", "", `{"name":"t","arguments":{"A":"ok"}}`, policy.CodeArgKeyAmbiguous},
+	} {
+		res := e.Evaluate(c.server, c.client, call(c.params))
+		if res.Allowed || res.Code != c.want || res.Reason == "" {
+			t.Errorf("%s %s: got allowed=%v code=%q reason=%q, want code %q", c.server, c.params, res.Allowed, res.Code, res.Reason, c.want)
+		}
+	}
+	if res := e.Evaluate("deny", "", call(`{"name":"ls"}`)); !res.Allowed || res.Code != "" {
+		t.Errorf("allowed result has code %q", res.Code)
+	}
+}

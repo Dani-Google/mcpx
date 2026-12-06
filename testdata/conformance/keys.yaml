@@ -1,0 +1,107 @@
+# Conformance vectors: keys. See README.md for the format.
+cases:
+  - id: top-level-method-case-variant
+    description: "A key Method next to the real call is ambiguous."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"Method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-method-duplicate
+    description: "A duplicate method key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-params-case-variant
+    description: "A Params key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"Params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-params-duplicate
+    description: "Two params keys are refused, whichever value a parser keeps."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"},\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-id-duplicate
+    description: "A duplicate id key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-id-case-variant
+    description: "An ID key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"ID\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-jsonrpc-case-variant
+    description: "A JSONRPC key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"JSONRPC\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-escaped-duplicate
+    description: "A key written with an escape (\\u006d) duplicates method after decoding."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"\\u006dethod\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: top-level-unrelated-duplicate-policy-mode
+    description: "Duplicates of keys other than jsonrpc/id/method/params are not checked without inspection."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":1,\"x\":2}"}
+    expect: {decision: allow}
+  - id: top-level-unrelated-duplicate-inspection
+    description: "With inspection on, a duplicate key at any depth is refused."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":1,\"x\":2}"}
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: params-name-duplicate
+    description: "A duplicate name key in tools/call params is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-name-case-variant
+    description: "A Name key in tools/call params is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"Name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-only-case-variant-name
+    description: "A lone Name key is refused: another parser would not read it as name."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"Name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-arguments-duplicate
+    description: "A duplicate arguments key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{},\"arguments\":{\"x\":1}}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-arguments-case-variant
+    description: "An Arguments key is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"Arguments\":{}}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-nested-duplicate
+    description: "A duplicate key inside arguments is refused."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/a\",\"path\":\"/etc/passwd\"}}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-deep-duplicate-in-array
+    description: "A duplicate key at any depth, even inside an array, is refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"l\":[{\"a\":1,\"a\":2}]}}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-unrelated-case-variant-allowed
+    description: "Case-variant keys other than name and arguments are not refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"_meta\":{},\"_META\":{}}}"}
+    expect: {decision: allow}
+  - id: params-duplicate-no-policy
+    description: "Duplicate params keys are refused even with no policy at all."
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: params-duplicate-empty-policy
+    description: "Duplicate params keys are refused even under an empty policy."
+    policy: {}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"name\":\"rm\"}}"}
+    expect: {decision: reject, code: ambiguous_params, rpc_code: -32602}
+  - id: arguments-key-case-variants-without-rules
+    description: "Case-variant argument names are fine for a tool with no rules."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{\"a\":1,\"A\":2}}}"}
+    expect: {decision: allow}

@@ -1,0 +1,97 @@
+# Conformance vectors: lists. See README.md for the format.
+cases:
+  - id: deny-listed-tool
+    description: "A tool in deny_tools is denied."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: deny-other-tool-allowed
+    description: "A tool not in deny_tools is allowed."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: allow-listed-tool
+    description: "A tool in allow_tools is allowed."
+    policy: {"allow_tools": ["read_file", "list_dir"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"read_file\",\"arguments\":{\"path\":\"/a\"}}}"}
+    expect: {decision: allow}
+  - id: allow-second-entry
+    description: "Any entry of allow_tools matches."
+    policy: {"allow_tools": ["read_file", "list_dir"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"list_dir\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: allow-unlisted-denied
+    description: "A tool missing from a non-empty allow_tools is denied."
+    policy: {"allow_tools": ["read_file", "list_dir"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"write_file\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_not_allowed}
+  - id: deny-beats-allow
+    description: "A tool in both lists is denied: deny_tools wins."
+    policy: {"allow_tools": ["rm", "ls"], "deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: allow-and-deny-other-tool
+    description: "With both lists set, a tool only in allow_tools is allowed."
+    policy: {"allow_tools": ["rm", "ls"], "deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: tool-name-case-sensitive
+    description: "Tool names match exactly: RM is not rm."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"RM\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: tool-name-leading-space
+    description: "A tool name with a leading space does not match; no trimming."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\" rm\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: tool-name-trailing-space
+    description: "A tool name with a trailing space does not match; no trimming."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm \",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: tool-name-unicode-exact
+    description: "A non-ASCII tool name in deny_tools matches byte for byte."
+    policy: {"deny_tools": ["caf\u00e9"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"caf\\u00e9\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: tool-name-unicode-no-normalization
+    description: "NFD e + U+0301 does not match the NFC deny entry; no Unicode normalization."
+    policy: {"deny_tools": ["caf\u00e9"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"cafe\\u0301\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: method-case-not-normalized
+    description: "Method TOOLS/CALL is not tools/call, so no tool list applies."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"TOOLS/CALL\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: allow}
+  - id: non-call-method-skips-lists
+    description: "Methods other than tools/call are not subject to tool lists."
+    policy: {"allow_tools": ["read_file", "list_dir"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"}
+    expect: {decision: allow}
+  - id: ping-with-allow-list
+    description: "ping passes any allow_tools."
+    policy: {"allow_tools": ["read_file", "list_dir"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: notification-call-denied
+    description: "A tools/call notification (no id) is still checked."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: string-id-denied
+    description: "A string id does not change the decision."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":\"abc\",\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: call-without-arguments-denied
+    description: "A call with no arguments key is still denied by name."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: escaped-tool-name-denied
+    description: "A JSON-escaped tool name is decoded before matching."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"r\\u006d\"}}"}
+    expect: {decision: deny, code: tool_denied}

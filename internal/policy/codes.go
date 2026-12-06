@@ -1,0 +1,58 @@
+package policy
+
+// Code is a stable, machine-readable reason for a refusal. The strings are a
+// contract shared with other implementations of the policy engine (see
+// testdata/conformance): they must never change, and a new refusal gets a new
+// code. The human-readable Reason text may be reworded freely; match on Code.
+type Code string
+
+// Codes returned in Result.Code when policy denies a request (HTTP 403).
+const (
+	// CodeReadOnly: the policy is read_only and the request is a tools/call.
+	CodeReadOnly Code = "read_only"
+	// CodeToolDenied: the tool is in deny_tools.
+	CodeToolDenied Code = "tool_denied"
+	// CodeToolNotAllowed: allow_tools is set and does not list the tool.
+	CodeToolNotAllowed Code = "tool_not_allowed"
+	// CodeParamsUnparseable: tools/call params could not be read as a tool call.
+	CodeParamsUnparseable Code = "params_unparseable"
+	// CodeArgKeyAmbiguous: an argument name differs from a rule's, or from
+	// another argument's, only in case.
+	CodeArgKeyAmbiguous Code = "arg_key_ambiguous"
+	// CodeArgRequired: a required argument is missing.
+	CodeArgRequired Code = "arg_required"
+	// CodeArgNonScalar: a rule targets an object, array or null argument.
+	CodeArgNonScalar Code = "arg_non_scalar"
+	// CodeArgRuleViolated: an argument fails equals, one_of, prefix, suffix or regex.
+	CodeArgRuleViolated Code = "arg_rule_violated"
+)
+
+// Codes for requests the gateway refuses with HTTP 400 before policy
+// evaluates them, because policy could not read them exactly as the backend
+// would. Defined here so all codes live in one list.
+const (
+	// CodeBatchUnsupported: the body is a JSON array (a JSON-RPC batch).
+	CodeBatchUnsupported Code = "batch_unsupported"
+	// CodeInvalidUTF8: the body is not valid UTF-8.
+	CodeInvalidUTF8 Code = "invalid_utf8"
+	// CodeByteOrderMark: the body starts with a UTF-8 byte order mark
+	// (reported only when inspection is on; otherwise CodeInvalidJSON).
+	CodeByteOrderMark Code = "byte_order_mark"
+	// CodeInvalidJSON: the body is not exactly one valid JSON value (invalid
+	// JSON, trailing data, or non-JSON whitespace around the value).
+	CodeInvalidJSON Code = "invalid_json"
+	// CodeInvalidMessage: valid JSON that is not a readable JSON-RPC message
+	// (wrong-typed jsonrpc, method or id; not an object; no method, result
+	// or error).
+	CodeInvalidMessage Code = "invalid_message"
+	// CodeAmbiguousKeys: duplicate or case-variant top-level jsonrpc, id,
+	// method or params keys (or, with inspection on, duplicates at any depth).
+	CodeAmbiguousKeys Code = "ambiguous_keys"
+	// CodeInvalidID: the request id is null or not a string or float64-exact number.
+	CodeInvalidID Code = "invalid_id"
+	// CodeAmbiguousParams: duplicate or case-variant name/arguments keys in
+	// tools/call params, or any duplicate key inside them.
+	CodeAmbiguousParams Code = "ambiguous_params"
+	// CodeInvalidToolCall: tools/call params are missing, wrong-typed, or have an empty name.
+	CodeInvalidToolCall Code = "invalid_tool_call"
+)

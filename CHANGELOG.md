@@ -36,6 +36,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Policy conformance vectors ([#58](https://github.com/rohitgollarahalli/mcpx/issues/58)):
+  `testdata/conformance` holds language-neutral YAML test cases (a policy, the
+  exact request bytes and the expected decision) that future Rust and Python
+  add-ons must pass, and a Go test runs every one in CI. Policy denials now
+  carry a stable reason code (`policy.Result.Code`: `tool_denied`,
+  `read_only`, `arg_rule_violated`, ...) and the gateway's fail-closed
+  refusals have codes too (`batch_unsupported`, `invalid_utf8`, ...). The
+  human-readable messages and the gateway's behaviour are unchanged.
 - A `limits:` block in `mcpx.yaml` caps what a backend can send:
   `max_tools_list_bytes` (16 MiB), `max_tools_per_server` (10000),
   `max_response_bytes` (64 MiB) and `max_sse_event_bytes` (16 MiB). Applied to

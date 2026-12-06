@@ -1,0 +1,62 @@
+# Conformance vectors: empty. See README.md for the format.
+cases:
+  - id: no-policy-allows
+    description: "A server with no policy allows every call."
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: empty-policy-allows
+    description: "policy: {} restricts nothing."
+    policy: {}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: empty-lists-allow
+    description: "Empty allow_tools and deny_tools restrict nothing."
+    policy: {"allow_tools": [], "deny_tools": []}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: empty-tool-rules-allow
+    description: "An empty tool_rules map restricts nothing."
+    policy: {"tool_rules": {}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: read-only-false-only-allows
+    description: "read_only: false alone restricts nothing."
+    policy: {"read_only": false}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: empty-policy-bad-params-allowed
+    description: "An empty policy does not even read tools/call params."
+    policy: {}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":5}}"}
+    expect: {decision: allow}
+  - id: empty-policy-case-variant-top-key-allowed
+    description: "An empty policy does not check top-level keys."
+    policy: {}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"Method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"}
+    expect: {decision: allow}
+  - id: empty-policy-not-json-allowed
+    description: "An empty policy passes through a body that is not JSON."
+    policy: {}
+    request: {body: "not json"}
+    expect: {decision: allow}
+  - id: no-policy-not-json-allowed
+    description: "No policy passes through a body that is not JSON."
+    request: {body: "not json"}
+    expect: {decision: allow}
+  - id: empty-policy-inspection-not-json
+    description: "With inspection on, an empty policy still refuses a body that is not JSON."
+    policy: {}
+    inspection: true
+    request: {body: "not json"}
+    expect: {decision: reject, code: invalid_message, rpc_code: -32600}
+  - id: empty-policy-inspection-allows-call
+    description: "With inspection on, a well-formed call under an empty policy is allowed."
+    policy: {}
+    inspection: true
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: one-setting-is-enough
+    description: "A single effective setting turns on strict parsing."
+    policy: {"deny_tools": ["x"]}
+    request: {body: "not json"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}

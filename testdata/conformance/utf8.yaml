@@ -1,0 +1,73 @@
+# Conformance vectors: utf8. See README.md for the format.
+cases:
+  - id: invalid-byte-ff
+    description: "A 0xFF byte inside a string makes the body invalid UTF-8."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73ff227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-byte-in-tool-name
+    description: "An invalid byte inside the tool name is refused, not read as another name."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a2272ff6d227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-overlong
+    description: "An overlong encoding (C0 AF) is invalid UTF-8."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726dc0af227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-surrogate-encoded
+    description: "A UTF-8 encoded surrogate (ED A0 80) is invalid UTF-8."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726deda080227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-truncated-sequence
+    description: "A multibyte sequence cut short is invalid UTF-8."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73e282227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-lone-continuation
+    description: "A lone continuation byte (80) is invalid UTF-8."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c7380227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-utf8-under-allow-list
+    description: "Invalid UTF-8 is refused under an allow list as well."
+    policy: {"allow_tools": ["ls"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73ff227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: invalid-utf8-no-policy
+    description: "With no policy and no inspection the body is not examined."
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73ff227d7d"}
+    expect: {decision: allow}
+  - id: invalid-utf8-empty-policy
+    description: "An empty policy restricts nothing, so the body is not examined."
+    policy: {}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73ff227d7d"}
+    expect: {decision: allow}
+  - id: invalid-utf8-empty-policy-inspection
+    description: "With inspection on, even an empty policy gets strict parsing."
+    policy: {}
+    inspection: true
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226c73ff227d7d"}
+    expect: {decision: reject, code: invalid_utf8, rpc_code: -32700}
+  - id: valid-multibyte-utf8
+    description: "Valid multibyte UTF-8 is accepted."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a226cc3a9e4b896f09f9880227d7d"}
+    expect: {decision: allow}
+  - id: bom-prefix-policy-mode
+    description: "A UTF-8 byte order mark is not JSON; refused as invalid JSON."
+    policy: {"deny_tools": ["rm"]}
+    request: {body_hex: "efbbbf7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726d227d7d"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: bom-prefix-inspection
+    description: "With inspection on a byte order mark has its own code."
+    policy: {"deny_tools": ["rm"]}
+    inspection: true
+    request: {body_hex: "efbbbf7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726d227d7d"}
+    expect: {decision: reject, code: byte_order_mark, rpc_code: -32700}
+  - id: bom-prefix-empty-policy
+    description: "An empty policy does not examine a body that starts with a byte order mark."
+    policy: {}
+    request: {body_hex: "efbbbf7b226a736f6e727063223a22322e30222c226964223a312c226d6574686f64223a22746f6f6c732f63616c6c222c22706172616d73223a7b226e616d65223a22726d227d7d"}
+    expect: {decision: allow}

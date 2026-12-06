@@ -1,0 +1,222 @@
+# Conformance vectors: arguments. See README.md for the format.
+cases:
+  - id: equals-match
+    description: "equals accepts the exact string."
+    policy: {"tool_rules": {"t": {"args": {"mode": {"equals": "ro"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"mode\":\"ro\"}}}"}
+    expect: {decision: allow}
+  - id: equals-mismatch
+    description: "equals rejects any other string."
+    policy: {"tool_rules": {"t": {"args": {"mode": {"equals": "ro"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"mode\":\"rw\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: equals-empty-string
+    description: "equals: \"\" is a real constraint, not unset."
+    policy: {"tool_rules": {"t": {"args": {"mode": {"equals": ""}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"mode\":\"x\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: equals-empty-string-match
+    description: "equals: \"\" accepts the empty string."
+    policy: {"tool_rules": {"t": {"args": {"mode": {"equals": ""}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"mode\":\"\"}}}"}
+    expect: {decision: allow}
+  - id: one-of-match
+    description: "one_of accepts a listed value."
+    policy: {"tool_rules": {"t": {"args": {"env": {"one_of": ["dev", "test"]}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"env\":\"dev\"}}}"}
+    expect: {decision: allow}
+  - id: one-of-mismatch
+    description: "one_of rejects an unlisted value."
+    policy: {"tool_rules": {"t": {"args": {"env": {"one_of": ["dev", "test"]}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"env\":\"prod\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: prefix-match
+    description: "prefix accepts a value that starts with it."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/a.txt\"}}}"}
+    expect: {decision: allow}
+  - id: prefix-mismatch
+    description: "prefix rejects a value that does not start with it."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/etc/passwd\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: prefix-no-canonicalization
+    description: "prefix is literal: /data/../etc/passwd passes /data/."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/../etc/passwd\"}}}"}
+    expect: {decision: allow}
+  - id: suffix-match
+    description: "suffix accepts a value that ends with it."
+    policy: {"tool_rules": {"t": {"args": {"file": {"suffix": ".txt"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"file\":\"a.txt\"}}}"}
+    expect: {decision: allow}
+  - id: suffix-mismatch
+    description: "suffix rejects a value that does not end with it."
+    policy: {"tool_rules": {"t": {"args": {"file": {"suffix": ".txt"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"file\":\"a.sh\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: regex-match
+    description: "regex accepts a matching value."
+    policy: {"tool_rules": {"q": {"args": {"sql": {"regex": "^SELECT "}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"q\",\"arguments\":{\"sql\":\"SELECT 1\"}}}"}
+    expect: {decision: allow}
+  - id: regex-mismatch
+    description: "regex rejects a non-matching value."
+    policy: {"tool_rules": {"q": {"args": {"sql": {"regex": "^SELECT "}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"q\",\"arguments\":{\"sql\":\"DROP TABLE x\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: regex-unanchored
+    description: "An unanchored regex matches anywhere in the value."
+    policy: {"tool_rules": {"q": {"args": {"sql": {"regex": "DROP"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"q\",\"arguments\":{\"sql\":\"x; DROP\"}}}"}
+    expect: {decision: allow}
+  - id: constraints-anded-second-fails
+    description: "All constraints on one argument must hold."
+    policy: {"tool_rules": {"t": {"args": {"f": {"prefix": "/data/", "suffix": ".txt"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"f\":\"/data/a.sh\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: constraints-anded-all-hold
+    description: "All constraints hold, so the call is allowed."
+    policy: {"tool_rules": {"t": {"args": {"f": {"prefix": "/data/", "suffix": ".txt"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"f\":\"/data/a.txt\"}}}"}
+    expect: {decision: allow}
+  - id: required-missing
+    description: "A required argument that is absent is denied."
+    policy: {"tool_rules": {"t": {"args": {"sql": {"required": true}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"other\":\"x\"}}}"}
+    expect: {decision: deny, code: arg_required}
+  - id: required-present
+    description: "A required argument that is present passes."
+    policy: {"tool_rules": {"t": {"args": {"sql": {"required": true}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"sql\":\"x\"}}}"}
+    expect: {decision: allow}
+  - id: required-no-arguments-key
+    description: "A required argument is missing when arguments is absent."
+    policy: {"tool_rules": {"t": {"args": {"sql": {"required": true}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\"}}"}
+    expect: {decision: deny, code: arg_required}
+  - id: required-null-arguments
+    description: "A required argument is missing when arguments is null."
+    policy: {"tool_rules": {"t": {"args": {"sql": {"required": true}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":null}}"}
+    expect: {decision: deny, code: arg_required}
+  - id: optional-absent-allowed
+    description: "An absent argument without required passes its rule."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: unnamed-arguments-unconstrained
+    description: "Rules only constrain the arguments they name."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/a\",\"extra\":\"anything\"}}}"}
+    expect: {decision: allow}
+  - id: rules-scoped-to-tool
+    description: "A rule on tool t does not apply to tool u."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"u\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: allow}
+  - id: non-scalar-object
+    description: "A rule on an object value denies the call."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":{\"a\":1}}}}"}
+    expect: {decision: deny, code: arg_non_scalar}
+  - id: non-scalar-array
+    description: "A rule on an array value denies the call."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":[\"/data/a\"]}}}"}
+    expect: {decision: deny, code: arg_non_scalar}
+  - id: non-scalar-null
+    description: "A rule on an explicit null value denies the call."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":null}}}"}
+    expect: {decision: deny, code: arg_non_scalar}
+  - id: bool-normalized
+    description: "Booleans compare as the strings true and false."
+    policy: {"tool_rules": {"t": {"args": {"flag": {"equals": "true"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"flag\":true}}}"}
+    expect: {decision: allow}
+  - id: number-normalized-integer
+    description: "A number compares in its shortest decimal form: 1.0 is 1."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1.0}}}"}
+    expect: {decision: allow}
+  - id: number-normalized-exponent
+    description: "1e2 compares as 100."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "100"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e2}}}"}
+    expect: {decision: allow}
+  - id: number-fraction
+    description: "0.5 compares as 0.5."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0.5"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":0.5}}}"}
+    expect: {decision: allow}
+  - id: number-large-exponent-plain-decimal
+    description: "1e21 compares as the full digit string; the normalized form never uses an exponent."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "1000000000000000000000"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e21}}}"}
+    expect: {decision: allow}
+  - id: number-small-exponent-plain-decimal
+    description: "1e-7 compares as 0.0000001, not 1e-07."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0.0000001"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":1e-7}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero
+    description: "-0 compares as the string -0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "-0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0}}}"}
+    expect: {decision: allow}
+  - id: number-negative-zero-not-zero
+    description: "-0 is not the string 0."
+    policy: {"tool_rules": {"t": {"args": {"n": {"equals": "0"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"n\":-0}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: arg-case-variant-of-rule
+    description: "An argument named Path when the rule is for path is denied."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"Path\":\"/etc/passwd\"}}}"}
+    expect: {decision: deny, code: arg_key_ambiguous}
+  - id: arg-case-collision
+    description: "Two arguments that differ only in case are denied for a tool with rules."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/a\",\"PATH\":\"/etc/passwd\"}}}"}
+    expect: {decision: deny, code: arg_key_ambiguous}
+  - id: arg-case-collision-unrelated-names
+    description: "The collision check covers all arguments, not only rule names."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"x\":\"1\",\"X\":\"2\",\"path\":\"/data/a\"}}}"}
+    expect: {decision: deny, code: arg_key_ambiguous}
+  - id: arg-unicode-fold-long-s
+    description: "U+017F (long s) folds to s, so it collides with a rule for s."
+    policy: {"tool_rules": {"t": {"args": {"s": {"equals": "ok"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"\\u017f\":\"x\"}}}"}
+    expect: {decision: deny, code: arg_key_ambiguous}
+  - id: arg-unicode-fold-kelvin
+    description: "U+212A (Kelvin sign) folds to k, so it collides with a rule for k."
+    policy: {"tool_rules": {"t": {"args": {"k": {"equals": "ok"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"\\u212a\":\"x\"}}}"}
+    expect: {decision: deny, code: arg_key_ambiguous}
+  - id: arg-case-variant-no-rules-tool
+    description: "A tool without rules is not subject to the case-fold check."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"u\",\"arguments\":{\"path\":\"/a\",\"PATH\":\"/b\"}}}"}
+    expect: {decision: allow}
+  - id: arg-case-variant-different-name
+    description: "Different names that do not fold together are fine."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/data/a\",\"paths\":\"x\"}}}"}
+    expect: {decision: allow}
+  - id: denied-tool-before-arguments
+    description: "A denied tool is reported as tool_denied, not as an argument failure."
+    policy: {"deny_tools": ["t"], "tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: unlisted-tool-before-arguments
+    description: "A tool outside allow_tools is reported as tool_not_allowed first."
+    policy: {"allow_tools": ["u"], "tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: deny, code: tool_not_allowed}
+  - id: tool-rule-without-args-allows
+    description: "A tool_rules entry with no arg rules restricts nothing for that tool."
+    policy: {"tool_rules": {"t": {}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"x\":1}}}"}
+    expect: {decision: allow}

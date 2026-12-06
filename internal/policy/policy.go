@@ -79,7 +79,10 @@ func compile(p *config.Policy) *compiledPolicy {
 
 type Result struct {
 	Allowed bool
-	Reason  string
+	// Reason is human-readable and may be reworded; Code is the stable
+	// machine-readable form (empty when Allowed).
+	Reason string
+	Code   Code
 }
 
 // Evaluate decides whether a request from the named client (may be "" when
@@ -134,7 +137,7 @@ func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result 
 		return Result{Allowed: true} // `policy: {}` restricts nothing
 	}
 	if policy.ReadOnly && req.Method == mcp.MethodToolsCall {
-		return Result{Allowed: false, Reason: fmt.Sprintf("server %q is in read-only mode: tools/call is blocked", serverName)}
+		return Result{Allowed: false, Code: CodeReadOnly, Reason: fmt.Sprintf("server %q is in read-only mode: tools/call is blocked", serverName)}
 	}
 	if req.Method != mcp.MethodToolsCall {
 		return Result{Allowed: true}
@@ -144,11 +147,11 @@ func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result 
 	// gets here; this is the second line of defence for any other caller.
 	tc, err := mcp.ParseToolCall(req)
 	if err != nil || tc == nil || tc.Name == "" {
-		return Result{Allowed: false, Reason: fmt.Sprintf("tools/call on server %q has params that cannot be parsed", serverName)}
+		return Result{Allowed: false, Code: CodeParamsUnparseable, Reason: fmt.Sprintf("tools/call on server %q has params that cannot be parsed", serverName)}
 	}
 	for _, d := range policy.DenyTools {
 		if d == tc.Name {
-			return Result{Allowed: false, Reason: fmt.Sprintf("tool %q is denied on server %q", tc.Name, serverName)}
+			return Result{Allowed: false, Code: CodeToolDenied, Reason: fmt.Sprintf("tool %q is denied on server %q", tc.Name, serverName)}
 		}
 	}
 	if len(policy.AllowTools) > 0 {
@@ -160,7 +163,7 @@ func evalPolicy(cp *compiledPolicy, serverName string, req *mcp.Request) Result 
 			}
 		}
 		if !allowed {
-			return Result{Allowed: false, Reason: fmt.Sprintf("tool %q not in allow list for %q", tc.Name, serverName)}
+			return Result{Allowed: false, Code: CodeToolNotAllowed, Reason: fmt.Sprintf("tool %q not in allow list for %q", tc.Name, serverName)}
 		}
 	}
 	return evalArgRules(cp.rules[tc.Name], serverName, tc)
@@ -179,16 +182,16 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 		val, present := tc.Arguments[arg]
 		if !present {
 			if rule.Required {
-				return Result{Allowed: false, Reason: fmt.Sprintf("tool %q on server %q: required argument %q is missing", tc.Name, serverName, arg)}
+				return Result{Allowed: false, Code: CodeArgRequired, Reason: fmt.Sprintf("tool %q on server %q: required argument %q is missing", tc.Name, serverName, arg)}
 			}
 			continue
 		}
 		s, scalar := normalize(val)
 		if !scalar {
-			return Result{Allowed: false, Reason: fmt.Sprintf("tool %q argument %q has a non-scalar value, which rules cannot evaluate", tc.Name, arg)}
+			return Result{Allowed: false, Code: CodeArgNonScalar, Reason: fmt.Sprintf("tool %q argument %q has a non-scalar value, which rules cannot evaluate", tc.Name, arg)}
 		}
 		if violated := checkArg(rule, s); violated != "" {
-			return Result{Allowed: false, Reason: fmt.Sprintf("tool %q argument %q violates %s rule", tc.Name, arg, violated)}
+			return Result{Allowed: false, Code: CodeArgRuleViolated, Reason: fmt.Sprintf("tool %q argument %q violates %s rule", tc.Name, arg, violated)}
 		}
 	}
 	return Result{Allowed: true}
@@ -203,7 +206,7 @@ func evalArgRules(rules map[string]compiledArgRule, serverName string, tc *mcp.T
 // are not affected.
 func checkArgKeys(rules map[string]compiledArgRule, serverName string, tc *mcp.ToolCallParams) Result {
 	deny := func(key string) Result {
-		return Result{Allowed: false, Reason: fmt.Sprintf("tool %q on server %q: argument %q differs only in case from another name", tc.Name, serverName, key)}
+		return Result{Allowed: false, Code: CodeArgKeyAmbiguous, Reason: fmt.Sprintf("tool %q on server %q: argument %q differs only in case from another name", tc.Name, serverName, key)}
 	}
 	folded := make(map[string]string, len(tc.Arguments))
 	for key := range tc.Arguments {

@@ -1,0 +1,68 @@
+# Conformance vectors: batch. See README.md for the format.
+cases:
+  - id: batch-with-denied-call
+    description: "A batch is refused outright, never split and evaluated."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-all-allowed-calls
+    description: "A batch of individually allowed calls is still refused."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-single-element
+    description: "A one-element batch is still a batch."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-empty
+    description: "An empty array is refused as a batch."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-nested-array
+    description: "A nested array is refused as a batch."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: "[[]]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-leading-json-whitespace
+    description: "Leading JSON whitespace does not hide a batch."
+    policy: {"deny_tools": ["rm"]}
+    request: {body: " \n\t[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-under-allow-list
+    description: "A batch is refused under an allow list."
+    policy: {"allow_tools": ["ls"]}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-under-read-only
+    description: "A batch is refused under read_only."
+    policy: {"read_only": true}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-under-argument-rules
+    description: "A batch is refused when only argument rules are configured."
+    policy: {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-empty-policy
+    description: "An empty policy restricts nothing, so a batch is passed through."
+    policy: {}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: allow}
+  - id: batch-no-policy
+    description: "With no policy a batch is passed through."
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: allow}
+  - id: batch-empty-policy-inspection
+    description: "With inspection on, a batch is refused even under an empty policy."
+    policy: {}
+    inspection: true
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: batch-via-client-override
+    description: "A policy that exists only as a client override also refuses batches for that client."
+    client: "alice"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}},{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}]"}
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}

@@ -1,0 +1,52 @@
+# Conformance vectors: read_only. See README.md for the format.
+cases:
+  - id: read-only-blocks-call
+    description: "read_only blocks every tools/call."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: read_only}
+  - id: read-only-allows-list
+    description: "read_only still allows tools/list."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"}
+    expect: {decision: allow}
+  - id: read-only-allows-initialize
+    description: "read_only still allows initialize."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}"}
+    expect: {decision: allow}
+  - id: read-only-allows-ping
+    description: "read_only still allows ping."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"}
+    expect: {decision: allow}
+  - id: read-only-allows-resources-read
+    description: "read_only only gates tools/call; resources/read passes."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\"}"}
+    expect: {decision: allow}
+  - id: read-only-beats-allow-list
+    description: "An allow-listed tool is still blocked by read_only."
+    policy: {"read_only": true, "allow_tools": ["ls"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: read_only}
+  - id: read-only-beats-deny-list
+    description: "read_only is reported before deny_tools."
+    policy: {"read_only": true, "deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: read_only}
+  - id: read-only-false-no-effect
+    description: "read_only: false does not block calls."
+    policy: {"read_only": false, "deny_tools": ["rm"]}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: read-only-notification
+    description: "A tools/call notification is blocked by read_only."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"}
+    expect: {decision: deny, code: read_only}
+  - id: read-only-bad-params-rejected
+    description: "Unreadable tools/call params are refused before read_only applies."
+    policy: {"read_only": true}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}"}
+    expect: {decision: reject, code: invalid_tool_call, rpc_code: -32602}

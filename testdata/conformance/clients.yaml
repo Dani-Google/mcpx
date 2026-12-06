@@ -1,0 +1,79 @@
+# Conformance vectors: clients. See README.md for the format.
+cases:
+  - id: client-override-denies
+    description: "A client override can deny a tool the server policy allows."
+    policy: {"allow_tools": ["ls", "rm"]}
+    client: "alice"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: client-override-cannot-widen
+    description: "A client override cannot allow what the server policy denies."
+    policy: {"allow_tools": ["ls", "rm"]}
+    client: "alice"
+    client_policies: {"alice": {"allow_tools": ["cat"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"cat\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_not_allowed}
+  - id: client-override-allows-in-both
+    description: "A call both policies allow is allowed."
+    policy: {"allow_tools": ["ls", "rm"]}
+    client: "alice"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: client-without-override-gets-baseline
+    description: "A named client with no override gets the server policy."
+    policy: {"allow_tools": ["ls", "rm"]}
+    client: "bob"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: no-identity-gets-baseline
+    description: "A request with no client identity gets the server policy only."
+    policy: {"allow_tools": ["ls", "rm"]}
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: client-override-without-server-policy
+    description: "A client override applies even when the server has no policy."
+    client: "alice"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
+  - id: client-override-read-only
+    description: "A client override can make just that client read-only."
+    client: "alice"
+    client_policies: {"alice": {"read_only": true}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: read_only}
+  - id: client-override-arg-rule
+    description: "A client override can add argument rules."
+    client: "alice"
+    client_policies: {"alice": {"tool_rules": {"t": {"args": {"path": {"prefix": "/data/"}}}}}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"t\",\"arguments\":{\"path\":\"/etc\"}}}"}
+    expect: {decision: deny, code: arg_rule_violated}
+  - id: client-override-strict-parsing
+    description: "A client override turns on strict parsing for that client."
+    client: "alice"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "not json"}
+    expect: {decision: reject, code: invalid_json, rpc_code: -32700}
+  - id: other-client-lenient-parsing
+    description: "A different client with no effective policy is not parsed strictly."
+    client: "bob"
+    client_policies: {"alice": {"deny_tools": ["rm"]}}
+    request: {body: "not json"}
+    expect: {decision: allow}
+  - id: client-empty-override-allows
+    description: "An empty client override restricts nothing."
+    client: "alice"
+    client_policies: {"alice": {}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: allow}
+  - id: server-denial-reported-first
+    description: "When both deny, the server policy's code is reported."
+    policy: {"deny_tools": ["rm"]}
+    client: "alice"
+    client_policies: {"alice": {"read_only": true}}
+    request: {body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\",\"arguments\":{}}}"}
+    expect: {decision: deny, code: tool_denied}
