@@ -31,6 +31,9 @@ install.
 
 ### Repository
 
+- The README hero is now a short terminal recording of `mcpx scan` against the
+  demo poisoned servers ([#64](https://github.com/rohitgollarahalli/mcpx/issues/64)).
+  `docs/images/render-demo.py` regenerates it from the real scan output.
 - Contributor and security hardening ([#52](https://github.com/rohitgollarahalli/mcpx/issues/52)):
   written coding and security standards in CONTRIBUTING, a supported-versions
   table, response times and verification steps in SECURITY, a security

@@ -11,7 +11,7 @@
 [![Built with Go](https://img.shields.io/badge/built_with-Go-00ADD8.svg)](https://go.dev)
 
 <p align="center">
-  <img src="docs/images/mcpx-scan.png" alt="mcpx scan output: a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two MCP servers" width="820">
+  <img src="docs/images/scan-demo.gif" alt="Terminal recording of mcpx scan examples/scan/mcp.json: it finds a critical hidden-unicode finding and high-severity exfiltration, prompt-injection and tool-shadowing findings in two poisoned MCP servers" width="820">
 </p>
 
 <p align="center"><b>Are the MCP servers you already use safe?</b> Scan the ones configured in Claude Desktop, Claude Code, Cursor, VS Code and other clients, with no gateway to deploy:</p>
@@ -21,7 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 ~/.local/bin/mcpx scan
 ```
 
-<sub>Above: abridged real output (headers, some quotes and findings left out; omitted findings marked …) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>. If mcpx is useful to you, a ⭐ helps others find it.</sub>
+<sub>Above: the real output (long quoted lines cut to fit) from the deliberately malicious demo servers in <a href="examples/poisoned-mcp">examples/poisoned-mcp</a>, via <code>mcpx scan examples/scan/mcp.json</code> (run from a clone of this repo, with Go installed). On Windows, download the zip from <a href="https://github.com/rohitgollarahalli/mcpx/releases">Releases</a>. If mcpx is useful to you, a ⭐ helps others find it.</sub>
 
 ---
 
