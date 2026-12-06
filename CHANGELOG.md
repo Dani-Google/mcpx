@@ -64,17 +64,60 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     could not parse skipped policy and inspection.
   - `tools/call` params whose `name` or `arguments` key is duplicated or
     differs only in case, or that have duplicate keys at any depth, get
-    `400`, with or without inspection. This check covers the params keys
-    only; ambiguity in the top-level keys with inspection off is tracked in
-    #50.
+    `400`, with or without inspection. Top-level key ambiguity with
+    inspection off is covered by the policy entry below.
   - Rejections echo the request id when it can be read safely, and use
     `null` otherwise.
   - The audit log's `status_code` now records the status the client got
     (previously it was set to 200 for proxied requests and not written by the
     text logger).
 
-  With inspection off, nothing changes except the always-on `tools/call`
-  params check above and the audit `status_code`. Fixes #41.
+  With inspection off and no policy, nothing changes except the always-on
+  `tools/call` params check above and the audit `status_code`; with a policy
+  set, see the next entry. Fixes #41.
+
+- Policy now fails closed when it cannot read a request, with inspection on
+  or off. Before, a `tools/call` that policy could not parse (for example
+  `arguments` as an array or string) was allowed, so `deny_tools`,
+  `allow_tools` and argument rules never ran, and ambiguous top-level keys
+  were only checked with inspection on. Which check applies when:
+  - **A policy applies to the server or the calling client** (`read_only`,
+    `allow_tools`, `deny_tools` or `tool_rules` set; an empty `policy: {}`
+    does not count), inspection on or off. These get `400` with a JSON-RPC
+    error before policy runs:
+    - a `tools/call` whose params do not parse (missing or non-object
+      params, `name` not a string or empty, `arguments` not an object;
+      `arguments` `null` or absent still works);
+    - a body that is not one JSON-RPC message Go can read: a batch array,
+      invalid UTF-8, a byte order mark, trailing data, invalid JSON, `jsonrpc`
+      or `method` of the wrong type, an `id` that overflows a float64
+      such as `1e999`, or whitespace other than space, tab, CR and LF around
+      the message (`\f`, `\v`, NBSP, NEL);
+    - top-level `jsonrpc`, `id`, `method` or `params` keys that are duplicated
+      or differ only in case (`Params`).
+    Compatibility: requests that fail to parse used to be forwarded and now
+    get `400` when a policy is set. Duplicate keys elsewhere in the body (a
+    client response, `initialize`, notifications) are still allowed with
+    inspection off.
+  - **Always, with or without a policy:** a `tools/call` whose params have a
+    `name` or `arguments` key that is duplicated or differs only in case, or
+    any duplicate key at any depth inside params (added in the strict-parsing
+    change, #41).
+  - **Inspection on:** the strict whole-body checks of #41 apply as before
+    (any duplicate key at any depth, null ids, and so on).
+  - **Policy engine, for tools that have `tool_rules`:** an argument whose
+    name equals a rule's argument name only when case is ignored (`Path` for
+    `path`, also the Kelvin sign and long s), and two arguments that collide
+    when case is ignored, are denied (`403`), because a backend that matches
+    keys case-insensitively would read a different value than the rule
+    checked. Tools without rules are unaffected, so `id` and `ID` both work.
+  - When a policy applies, the engine also denies a `tools/call` it cannot
+    parse or that has an empty tool name. An empty `policy: {}` allows both,
+    as before.
+  - **No policy and no inspection:** nothing changes beyond the always-on
+    params check. The gateway makes no decision about content there, so it
+    forwards requests as before.
+  Fixes #50.
 
 - JWT validation is stricter (`golang-jwt/jwt` v5.4.0). Tokens that passed
   before are now rejected if a segment contains a line break, if `exp` is

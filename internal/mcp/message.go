@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode"
 )
 
 // RawResponse is a JSON-RPC response whose id is kept as the exact bytes
@@ -120,6 +121,23 @@ func CheckExactKeys(data []byte, names ...string) error {
 		}
 	}
 	return nil
+}
+
+// FoldKey maps a key to a canonical form shared by every key that
+// strings.EqualFold treats as equal to it: each rune becomes the smallest
+// rune of its simple-folding orbit. Go's decoder matches JSON keys to struct
+// fields this way, so keys with the same FoldKey can be read as one field by
+// a backend even though a policy looks them up by exact name.
+func FoldKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		m := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < m {
+				m = f
+			}
+		}
+		return m
+	}, s)
 }
 
 // Request represents a JSON-RPC 2.0 request used by MCP.

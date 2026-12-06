@@ -263,32 +263,48 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	client := auth.ClientFrom(r.Context())
 	entry := audit.Entry{Timestamp: time.Now().UTC(), Server: sn, Client: client, ClientIP: r.RemoteAddr}
+	// reject answers 400 with a JSON-RPC error and an audit entry.
+	reject := func(method, reason string, code int) {
+		entry.Method = method
+		entry.Allowed = false
+		entry.Reason = reason
+		entry.StatusCode = http.StatusBadRequest
+		entry.DurationMs = time.Since(start).Milliseconds()
+		g.audit.Log(entry)
+		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
+	}
+	// With inspection on, every request is parsed strictly. With a policy but
+	// no inspection, the checks that decide what policy sees are applied
+	// (policyAmbiguousRequest). Policy must never read a request differently
+	// from the backend, or fail to read it and allow it (#50). With neither,
+	// the gateway makes no decision about content and forwards as before.
+	policyOn := g.policy.Configured(sn, client)
 	if g.inspect {
 		if reason, code := ambiguousRequest(body); reason != "" {
-			entry.Allowed = false
-			entry.Reason = reason
-			entry.StatusCode = http.StatusBadRequest
-			entry.DurationMs = time.Since(start).Milliseconds()
-			g.audit.Log(entry)
-			writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
+			reject("", reason, code)
+			return
+		}
+	} else if policyOn {
+		if reason, code := policyAmbiguousRequest(body); reason != "" {
+			reject("", reason, code)
 			return
 		}
 	}
 	mreq, _ := mcp.ParseRequest(body)
-	// Policy reads tools/call params with Go's decoder, which matches keys
-	// case-insensitively and keeps the last duplicate; a backend may not.
-	// Refuse a call whose name or arguments are ambiguous, with or without
-	// inspection. Only the params keys are checked here; ambiguity in the
-	// top-level keys with inspection off is tracked in #50.
-	if mreq != nil && mreq.Method == mcp.MethodToolsCall && ambiguousToolCallParams(mreq.Params) {
-		entry.Method = mreq.Method
-		entry.Allowed = false
-		entry.Reason = "tools/call params have duplicate or case-variant keys"
-		entry.StatusCode = http.StatusBadRequest
-		entry.DurationMs = time.Since(start).Milliseconds()
-		g.audit.Log(entry)
-		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), -32602, entry.Reason)
-		return
+	if mreq != nil && mreq.Method == mcp.MethodToolsCall {
+		// Policy reads tools/call params with Go's decoder, which matches keys
+		// case-insensitively and keeps the last duplicate; a backend may not.
+		// Refuse ambiguous name/arguments keys with or without a policy.
+		if ambiguousToolCallParams(mreq.Params) {
+			reject(mreq.Method, "duplicate or case-variant keys in tools/call params", -32602)
+			return
+		}
+		if policyOn || g.inspect {
+			if reason := unusableToolCall(mreq); reason != "" {
+				reject(mreq.Method, reason, -32602)
+				return
+			}
+		}
 	}
 	var toolCall *mcp.ToolCallParams
 	if mreq != nil {
@@ -409,6 +425,12 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	g.audit.Log(entry)
 }
 
+// jsonSpace is the whitespace JSON allows around a value (RFC 8259). Trimming
+// anything more (bytes.TrimSpace also strips \v, \f, U+0085 and U+00A0) would
+// validate bytes that the later parse of the untrimmed body rejects, so the
+// request would skip policy while a lenient backend still reads it.
+const jsonSpace = " \t\r\n"
+
 // safeRPCID returns the request's id exactly as sent when it is a string, a
 // number the gateway accepts as an id, or null, and nil (null) otherwise, so a
 // rejection can be matched by the client without echoing an odd value.
@@ -469,7 +491,7 @@ func ambiguousRequest(body []byte) (string, int) {
 	if bytes.HasPrefix(body, []byte("\xef\xbb\xbf")) {
 		return "request body starts with a byte order mark", parseErr
 	}
-	t := bytes.TrimSpace(body)
+	t := bytes.Trim(body, jsonSpace)
 	if len(t) == 0 {
 		return "", 0
 	}
@@ -514,11 +536,62 @@ func ambiguousRequest(body []byte) (string, int) {
 		return "request method is not a non-empty string", invalid
 	}
 	if req.Method == mcp.MethodToolsCall {
-		if tc, err := mcp.ParseToolCall(req); err != nil || tc == nil {
-			return "tools/call params are not valid", -32602
+		if reason := unusableToolCall(req); reason != "" {
+			return reason, -32602
 		}
 	}
 	return "", 0
+}
+
+// policyAmbiguousRequest is the part of ambiguousRequest that decides what
+// policy sees, applied when a policy is configured and inspection is off. It
+// returns why the body is refused, with the JSON-RPC error code, or "". A body
+// is refused when it is a batch, is not valid UTF-8, or Go's decoder cannot
+// read it as one JSON-RPC message (a byte order mark, trailing data, invalid
+// JSON, jsonrpc or method of the wrong type, an id that is not a float64),
+// since policy would skip it as "not MCP" while a lenient backend may still
+// run it; or when its top-level jsonrpc, id, method or params keys are
+// duplicated or differ only in case. Duplicate keys elsewhere are not checked
+// here; tools/call params are checked at any depth by ambiguousToolCallParams.
+// It is deliberately narrower than ambiguousRequest: null ids and client
+// responses are not judged, so existing clients are not affected.
+func policyAmbiguousRequest(body []byte) (string, int) {
+	const parseErr, invalid = -32700, -32600
+	t := bytes.Trim(body, jsonSpace)
+	if len(t) == 0 {
+		return "", 0
+	}
+	if t[0] == '[' {
+		return "JSON-RPC batch requests are not supported", invalid
+	}
+	if !utf8.Valid(t) {
+		return "request body is not valid UTF-8", parseErr
+	}
+	// Any error Go's decoder returns for the message (invalid JSON, trailing
+	// data, a byte order mark, jsonrpc or method of the wrong type, an id
+	// that is not a float64) would leave policy with no request to judge.
+	if _, err := mcp.ParseRequest(t); err != nil {
+		if json.Valid(t) {
+			return "request is not a valid JSON-RPC message: " + err.Error(), invalid
+		}
+		return "request body is not a single valid JSON value", parseErr
+	}
+	if mcp.CheckExactKeys(t, "jsonrpc", "id", "method", "params") != nil {
+		return "duplicate or case-variant JSON-RPC keys", invalid
+	}
+	return "", 0
+}
+
+// unusableToolCall returns why a tools/call cannot be evaluated, or "": params
+// that do not parse (missing, wrong type, arguments not an object, name not a
+// string) or an empty name. arguments null or absent is fine. Argument keys
+// that differ only in case are policy's concern (policy.checkArgKeys).
+func unusableToolCall(req *mcp.Request) string {
+	tc, err := mcp.ParseToolCall(req)
+	if err != nil || tc == nil || tc.Name == "" {
+		return "tools/call params are not valid"
+	}
+	return ""
 }
 
 // serveStdio bridges one HTTP request onto a stdio backend. Auth, rate
