@@ -86,7 +86,7 @@ func TestGateway_StrictRequestParsingAllowsValidMessages(t *testing.T) {
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {
-			gw := newGateway(t, srv.URL, nil, &config.InspectionConfig{}, integrity.ModeEnforce)
+			gw := newGateway(t, srv.URL, nil, &config.InspectionConfig{}, integrity.ModeWarn)
 			if rec := post(gw, body); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
 			}

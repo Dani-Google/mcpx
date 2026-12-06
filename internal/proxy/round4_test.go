@@ -143,7 +143,7 @@ func TestGateway_AuditRecordsRealStatus(t *testing.T) {
 	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`
 	t.Run("backend 500", func(t *testing.T) {
 		srv := replyServer(t, reply{500, hdr("Content-Type", "application/json"), `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}`})
-		gw, read := auditGateway(t, srv.URL, inspModes["integrity"])
+		gw, read := auditGateway(t, srv.URL, inspMode{&config.InspectionConfig{}, integrity.ModeWarn})
 		if rec := post(gw, call); rec.Code != 500 {
 			t.Fatalf("status = %d", rec.Code)
 		}
@@ -155,7 +155,7 @@ func TestGateway_AuditRecordsRealStatus(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		url := srv.URL
 		srv.Close()
-		gw, read := auditGateway(t, url, inspModes["integrity"])
+		gw, read := auditGateway(t, url, inspMode{&config.InspectionConfig{}, integrity.ModeWarn})
 		if rec := post(gw, call); rec.Code != 502 {
 			t.Fatalf("status = %d", rec.Code)
 		}
@@ -165,7 +165,7 @@ func TestGateway_AuditRecordsRealStatus(t *testing.T) {
 	})
 	t.Run("ok", func(t *testing.T) {
 		srv := replyServer(t, reply{200, hdr("Content-Type", "application/json"), `{"jsonrpc":"2.0","id":1,"result":{}}`})
-		gw, read := auditGateway(t, srv.URL, inspModes["integrity"])
+		gw, read := auditGateway(t, srv.URL, inspMode{&config.InspectionConfig{}, integrity.ModeWarn})
 		post(gw, call)
 		if e := read(); len(e) != 1 || e[0]["status_code"] != float64(200) || e[0]["allowed"] != true {
 			t.Errorf("audit = %v", e)

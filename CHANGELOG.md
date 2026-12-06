@@ -163,6 +163,18 @@ install.
 
 ### Security
 
+- With `inspection.tool_integrity: enforce`, a `tools/call` to a tool that
+  pinning had hidden from `tools/list` was still forwarded to the backend, so
+  enforce hid a rug-pull but did not stop it. Now a call is refused with `403`,
+  JSON-RPC `-32600` and an audit entry, and never reaches the backend, when
+  the tool's schema changed since it was pinned (`tool_schema_changed`) or
+  the gateway has not seen the tool name in a `tools/list` reply from that
+  server (`tool_not_pinned`: never listed, called before any list, renamed,
+  or a different case). This is stricter than before: with enforce, clients
+  must list tools through the gateway before calling them, and again after a
+  gateway restart (pins are kept in memory). `warn` and `off` are unchanged
+  (#116).
+
 - With inspection on (`tool_integrity` or `filter_tools_list`), a `tools/list`
   reply the gateway could not read was passed to the client unchecked: a
   backend that answered with SSE, a `Content-Encoding` or a status other than

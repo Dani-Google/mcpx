@@ -31,8 +31,8 @@ const (
 	// ModeWarn records baselines and reports violations but lets the
 	// changed tool through unchanged.
 	ModeWarn Mode = "warn"
-	// ModeEnforce reports violations and drops the changed tool from the
-	// advertised list so clients cannot invoke a mutated tool.
+	// ModeEnforce reports violations, drops the changed tool from the
+	// advertised list and refuses tools/call to a changed or never-pinned tool.
 	ModeEnforce Mode = "enforce"
 )
 
@@ -63,12 +63,13 @@ type Violation struct {
 type Store struct {
 	mu   sync.Mutex
 	pins map[string]string // key: server + "\x00" + tool -> schema hash
+	bad  map[string]bool   // tools whose latest tools/list entry differs from the pin
 	mode Mode
 }
 
 // NewStore returns a Store operating in the given mode.
 func NewStore(mode Mode) *Store {
-	return &Store{pins: make(map[string]string), mode: mode}
+	return &Store{pins: make(map[string]string), bad: make(map[string]bool), mode: mode}
 }
 
 // Mode reports the store's configured mode.
@@ -91,6 +92,10 @@ func (s *Store) Check(server string, tools []json.RawMessage) []Violation {
 	var violations []Violation
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A tool is violating after this list if any entry for it differs from
+	// its pin (a list that repeats a name must not let a clean copy hide a
+	// changed one), and clean again only if every entry matches.
+	seen := make(map[string]bool, len(tools))
 	for _, raw := range tools {
 		name := mcp.ToolName(raw)
 		h := canonicalHash(raw)
@@ -98,13 +103,60 @@ func (s *Store) Check(server string, tools []json.RawMessage) []Violation {
 		old, ok := s.pins[k]
 		if !ok {
 			s.pins[k] = h
+			seen[k] = seen[k] || false
 			continue
 		}
 		if old != h {
 			violations = append(violations, Violation{Server: server, Tool: name, OldHash: old, NewHash: h})
+			seen[k] = true
+		} else if _, ok := seen[k]; !ok {
+			seen[k] = false
+		}
+	}
+	for k, isBad := range seen {
+		if isBad {
+			s.bad[k] = true
+		} else {
+			delete(s.bad, k)
 		}
 	}
 	return violations
+}
+
+// CallStatus is the integrity verdict on a tools/call.
+type CallStatus int
+
+const (
+	// CallOK: the tool is pinned and its latest advertised schema matches the
+	// pin, or pinning is not in enforce mode.
+	CallOK CallStatus = iota
+	// CallMutated: the tool's latest advertised schema differs from its pin.
+	CallMutated
+	// CallUnpinned: the gateway has never seen this exact tool name in a
+	// tools/list reply from the server (including: no tools/list yet).
+	CallUnpinned
+)
+
+// CheckCall decides whether a tools/call may be forwarded. Only enforce mode
+// ever refuses. A call is refused when the tool is not pinned (never listed,
+// renamed, or spelled differently, since names match exactly) or its latest
+// advertised schema differs from the pin. The verdict reflects the most
+// recent tools/list the gateway saw: a backend that changes a tool and is
+// never listed again is not detected.
+func (s *Store) CheckCall(server, tool string) CallStatus {
+	if s.mode != ModeEnforce {
+		return CallOK
+	}
+	k := key(server, tool)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pins[k]; !ok {
+		return CallUnpinned
+	}
+	if s.bad[k] {
+		return CallMutated
+	}
+	return CallOK
 }
 
 // Hash returns the canonical SHA-256 of a tool definition: the same value the

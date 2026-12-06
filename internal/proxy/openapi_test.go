@@ -115,6 +115,13 @@ func openapiGateway(t *testing.T, sc config.ServerConfig, o gwOpts) *proxy.Gatew
 	if err != nil {
 		t.Fatalf("proxy.New: %v", err)
 	}
+	// Enforce mode only forwards calls to tools it has seen listed, as a real
+	// client does after connecting.
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp/"+sc.Name+"/", strings.NewReader(`{"jsonrpc":"2.0","id":0,"method":"tools/list"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("priming tools/list = %d: %s", rec.Code, rec.Body.String())
+	}
 	return gw
 }
 

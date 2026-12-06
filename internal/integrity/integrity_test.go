@@ -97,3 +97,43 @@ func TestStorePerServerIsolation(t *testing.T) {
 		t.Fatalf("different server should be a fresh baseline; got %v", v)
 	}
 }
+
+func TestCheckCall(t *testing.T) {
+	tool := func(desc string) json.RawMessage {
+		return json.RawMessage(`{"name":"t","description":"` + desc + `"}`)
+	}
+	s := NewStore(ModeEnforce)
+	if got := s.CheckCall("a", "t"); got != CallUnpinned {
+		t.Fatalf("before any list = %v, want CallUnpinned", got)
+	}
+	s.Check("a", []json.RawMessage{tool("x")})
+	if got := s.CheckCall("a", "t"); got != CallOK {
+		t.Fatalf("pinned = %v, want CallOK", got)
+	}
+	if got := s.CheckCall("a", "T"); got != CallUnpinned {
+		t.Fatalf("case variant = %v, want CallUnpinned", got)
+	}
+	if got := s.CheckCall("b", "t"); got != CallUnpinned {
+		t.Fatalf("other server = %v, want CallUnpinned", got)
+	}
+	s.Check("a", []json.RawMessage{tool("y")})
+	if got := s.CheckCall("a", "t"); got != CallMutated {
+		t.Fatalf("mutated = %v, want CallMutated", got)
+	}
+	// A list that repeats the name must not let a clean copy hide a changed one.
+	s.Check("a", []json.RawMessage{tool("x"), tool("y")})
+	if got := s.CheckCall("a", "t"); got != CallMutated {
+		t.Fatalf("duplicate entries = %v, want CallMutated", got)
+	}
+	s.Check("a", []json.RawMessage{tool("x")})
+	if got := s.CheckCall("a", "t"); got != CallOK {
+		t.Fatalf("restored = %v, want CallOK", got)
+	}
+	// Only enforce mode ever refuses.
+	for _, m := range []Mode{ModeOff, ModeWarn} {
+		w := NewStore(m)
+		if got := w.CheckCall("a", "t"); got != CallOK {
+			t.Errorf("%s: %v, want CallOK", m, got)
+		}
+	}
+}

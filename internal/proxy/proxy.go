@@ -321,6 +321,23 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, result.Reason)
 			return
 		}
+		if reason, denied := g.integrityDenial(sn, mreq, toolCall); denied {
+			tracing.MarkDenied(r.Context(), reason)
+			entry.Allowed = false
+			entry.Reason = reason
+			entry.StatusCode = http.StatusForbidden
+			entry.DurationMs = time.Since(start).Milliseconds()
+			g.audit.Log(entry)
+			// A name the gateway never saw is client-chosen: keep it out of the
+			// metric label so it cannot grow without bound.
+			label := entry.Tool
+			if strings.HasPrefix(reason, string(policy.CodeToolNotPinned)) {
+				label = ""
+			}
+			g.recordToolCall(sn, label, "deny", client)
+			httperr.WriteRPC(w, http.StatusForbidden, mreq.ID, -32600, reason)
+			return
+		}
 		g.recordToolCall(sn, entry.Tool, "allow", client)
 	}
 	// Response cache. Consulted after policy (so a denied call is never
@@ -422,6 +439,32 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		b.Proxy.ServeHTTP(sw, r)
 	}
+}
+
+// integrityDenial applies tool pinning to a tools/call. In enforce mode a call
+// is refused when the tool's schema no longer matches its pin, or when the
+// gateway has not seen the tool in a tools/list reply (so a client cannot
+// reach a tool that was hidden, or one never advertised). Calls that policy
+// could not read as a tool call are refused too: the pin cannot be checked.
+func (g *Gateway) integrityDenial(server string, mreq *mcp.Request, tc *mcp.ToolCallParams) (string, bool) {
+	if g.tools == nil || g.tools.Mode() != integrity.ModeEnforce || mreq.Method != mcp.MethodToolsCall {
+		return "", false
+	}
+	if tc == nil {
+		return string(policy.CodeToolNotPinned) + ": tools/call params cannot be read, so the tool cannot be checked against its pin", true
+	}
+	// A name with a lone surrogate escape decodes to U+FFFD here while the
+	// backend may read it differently, so it cannot be matched to a pin.
+	if strings.ContainsRune(tc.Name, utf8.RuneError) {
+		return fmt.Sprintf("%s: tool name is not valid Unicode, so it cannot be matched to a pinned tool", policy.CodeToolNotPinned), true
+	}
+	switch g.tools.CheckCall(server, tc.Name) {
+	case integrity.CallMutated:
+		return fmt.Sprintf("%s: tool %q changed since it was pinned; blocked by inspection.tool_integrity: enforce", policy.CodeToolSchemaChanged, tc.Name), true
+	case integrity.CallUnpinned:
+		return fmt.Sprintf("%s: tool %q has not been seen in a tools/list reply from this server; list tools first (inspection.tool_integrity: enforce)", policy.CodeToolNotPinned, tc.Name), true
+	}
+	return "", false
 }
 
 // rejection is a request refused with HTTP 400 before policy evaluates it.

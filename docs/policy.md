@@ -83,7 +83,11 @@ inspection:
 ```
 
 - **`warn`**: log a violation to the audit trail, pass the tool through.
-- **`enforce`**: log it and drop the mutated tool from `tools/list` so clients can't invoke it.
+- **`enforce`**: log it, drop the mutated tool from `tools/list`, and refuse `tools/call` to it. A refused call gets HTTP `403` and JSON-RPC error `-32600`, is never forwarded to the backend, and is written to the audit log. The reason starts with one of two codes:
+  - `tool_schema_changed`: the tool's latest advertised schema differs from its pin.
+  - `tool_not_pinned`: the gateway has not seen that exact tool name in a `tools/list` reply from that server. This covers a tool the backend never listed, a call made before any `tools/list`, a renamed tool, and a different spelling (names are compared exactly, so `READ_FILE` is not `read_file`). Clients must list tools before calling them, as the MCP lifecycle expects anyway. After a gateway restart the pins are gone, so list again first.
+
+  The check uses the most recent `tools/list` the gateway saw. A tool that is fixed back to its pinned schema is callable again after the next list. Pins are per server, not per client or session, so clients that see different tool lists from one server share one verdict. A backend that changes a tool and is never listed again, or changes it and then leaves it out of its next list, is not detected (a call to the omitted tool is still forwarded, because its last pin still matches); `mcpx` pins what the backend advertises, it does not re-check at call time. `warn` and `off` never refuse a call.
 
 The baseline lives in memory. It survives config hot-reloads but is lost when the gateway restarts, so a tool that is already poisoned at the first `tools/list` after a restart is pinned as it is. For a baseline that persists, use `mcpx scan --baseline <file>` and commit the file (see [scanning](scanning.md)). Hashing is canonical (key-order independent), so legitimate re-serialization doesn't trigger false positives.
 

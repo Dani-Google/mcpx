@@ -28,6 +28,14 @@ const (
 	// CodeArgNumberUnsupported: a rule targets a number whose decimal exponent
 	// is outside -400..400, which the engine will not expand and compare.
 	CodeArgNumberUnsupported Code = "arg_number_unsupported"
+	// CodeToolSchemaChanged: inspection.tool_integrity is enforce and the
+	// tool's latest advertised schema differs from its pin. Raised by the
+	// gateway's integrity store, not the policy engine, so no conformance
+	// vector carries it.
+	CodeToolSchemaChanged Code = "tool_schema_changed"
+	// CodeToolNotPinned: inspection.tool_integrity is enforce and the gateway
+	// has not seen this tool name in a tools/list reply from the server.
+	CodeToolNotPinned Code = "tool_not_pinned"
 )
 
 // Codes for requests the gateway refuses with HTTP 400 before policy

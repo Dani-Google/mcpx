@@ -146,7 +146,7 @@ func TestGateway_PolicyAllowsLegitimateTraffic(t *testing.T) {
 				var insp *config.InspectionConfig
 				im := integrity.ModeOff
 				if mode == "inspection on" {
-					insp, im = &config.InspectionConfig{}, integrity.ModeEnforce
+					insp, im = &config.InspectionConfig{}, integrity.ModeWarn
 				}
 				gw := newGateway(t, srv.URL, failClosedPolicy(), insp, im)
 				rec := post(gw, body)
@@ -232,7 +232,7 @@ func TestGateway_ArgumentCaseVariantsDenied(t *testing.T) {
 			var insp *config.InspectionConfig
 			im := integrity.ModeOff
 			if mode == "inspection on" {
-				insp, im = &config.InspectionConfig{}, integrity.ModeEnforce
+				insp, im = &config.InspectionConfig{}, integrity.ModeWarn
 			}
 			return newGateway(t, srv.URL, pol, insp, im)
 		}

@@ -394,7 +394,7 @@ func TestGateway_UninspectableToolsListPassesWhenInspectionOff(t *testing.T) {
 // Other methods are not affected when inspection is on.
 func TestGateway_InspectionLeavesOtherMethodsStreaming(t *testing.T) {
 	srv := replyServer(t, reply{200, hdr("Content-Type", "text/event-stream"), "data: hello\n\n"})
-	gw := newGateway(t, srv.URL, nil, &config.InspectionConfig{}, integrity.ModeEnforce)
+	gw := newGateway(t, srv.URL, nil, &config.InspectionConfig{}, integrity.ModeWarn)
 	rec := post(gw, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "data: hello") {
 		t.Fatalf("tools/call SSE must stream, got %d %q", rec.Code, rec.Body.String())
