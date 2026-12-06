@@ -3,6 +3,8 @@ package dlp
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -327,5 +329,168 @@ func TestManyRedactedKeysIsLinear(t *testing.T) {
 	var m map[string]any
 	if json.Unmarshal(out, &m) != nil || len(m) != 40000 {
 		t.Fatalf("keys lost: %d", len(m))
+	}
+}
+
+// BenchmarkDigitHeavy scans one JSON string made of digit groups that fail
+// the checksum, the worst case for the card and IBAN rules.
+func BenchmarkDigitHeavy(b *testing.B) {
+	s, _ := New([]string{"payment_card", "iban"}, nil)
+	for _, in := range []struct{ name, unit string }{
+		{"cards", "4111111111111112 "},
+		{"ones", "1"},
+		{"dashes", "12-12-"},
+		{"ibans", "DE89 3704 0044 0532 0130 01 "},
+		{"short-digits", "1 "},
+		{"short-iban", "AB12 "},
+	} {
+		for _, size := range []int{64 << 10, 1 << 20} {
+			raw := []byte(`{"x":"` + strings.Repeat(in.unit, size/len(in.unit)) + `"}`)
+			b.Run(in.name+"/"+strconv.Itoa(size>>10)+"KiB", func(b *testing.B) {
+				b.SetBytes(int64(len(raw)))
+				for i := 0; i < b.N; i++ {
+					if _, _, err := s.RedactJSON(raw); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// refMatches is the pre-#131 candidate search (regex restarted at start+1,
+// allocating validators), kept as the reference the fast path must agree with.
+func refMatches(id string, text string) []span {
+	re := builtin[id][0].re
+	var out []span
+	for pos := 0; pos < len(text); {
+		loc := re.FindStringIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		n := 0
+		if id == "payment_card" {
+			n = refValidCard(text, start, end)
+		} else {
+			n = refValidIBAN(text, start, end)
+		}
+		if n == 0 {
+			pos = start + 1
+			continue
+		}
+		out = append(out, span{start, start + n, id})
+		pos = start + n
+	}
+	return out
+}
+
+func refDigits(s string) string {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		if isDigit(s[i]) {
+			b = append(b, s[i])
+		}
+	}
+	return string(b)
+}
+
+func refLuhn(d string) bool {
+	if len(d) < 13 || len(d) > 19 || strings.Count(d, d[:1]) == len(d) {
+		return false
+	}
+	sum, alt := 0, false
+	for i := len(d) - 1; i >= 0; i-- {
+		n := int(d[i] - '0')
+		if alt {
+			n *= 2
+			if n > 9 {
+				n -= 9
+			}
+		}
+		sum += n
+		alt = !alt
+	}
+	return sum%10 == 0
+}
+
+func refValidCard(text string, start, end int) int {
+	if start > 0 && isDigit(text[start-1]) {
+		return 0
+	}
+	for e := end; e > start; e-- {
+		if e == end {
+			if end < len(text) && isDigit(text[end]) {
+				continue
+			}
+		} else if (text[e] != ' ' && text[e] != '-') || len(refDigits(text[e:end])) > 4 {
+			continue
+		}
+		if !isDigit(text[e-1]) {
+			continue
+		}
+		if refLuhn(refDigits(text[start:e])) {
+			return e - start
+		}
+	}
+	return 0
+}
+
+func refValidIBAN(text string, start, end int) int {
+	for e := end; e > start; e-- {
+		if e < end && text[e] != ' ' {
+			continue
+		}
+		s := strings.ReplaceAll(text[start:e], " ", "")
+		if len(s) < 15 || len(s) > 34 {
+			continue
+		}
+		s = s[4:] + s[:4]
+		rem, ok := 0, true
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			switch {
+			case c >= '0' && c <= '9':
+				rem = (rem*10 + int(c-'0')) % 97
+			case c >= 'A' && c <= 'Z':
+				rem = (rem*100 + int(c-'A') + 10) % 97
+			default:
+				ok = false
+			}
+		}
+		if ok && rem == 1 {
+			return e - start
+		}
+	}
+	return 0
+}
+
+// TestFastPathMatchesReference feeds random digit/letter/separator soup, with
+// real card numbers and IBANs mixed in, to both implementations.
+func TestFastPathMatchesReference(t *testing.T) {
+	r := rand.New(rand.NewSource(131))
+	pieces := []string{"4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "5500005555555559", "DE89370400440532013000", "DE89 3704 0044 0532 0130 00", "GB82 WEST 1234 5698 7654 32", "123", " ", "-", "  ", "x", "AB12", "1", "0", "9", "EUR", "A", "Z9", "\n"}
+	for _, id := range []string{"payment_card", "iban"} {
+		s := scanner(t, []string{id})
+		for n := 0; n < 20000; n++ {
+			var b strings.Builder
+			for k := r.Intn(12); k >= 0; k-- {
+				if r.Intn(3) == 0 {
+					b.WriteByte("0123456789 -AZ"[r.Intn(14)])
+				} else {
+					b.WriteString(pieces[r.Intn(len(pieces))])
+				}
+			}
+			text := b.String()
+			got, want := s.matches(text), refMatches(id, text)
+			if len(got) != len(want) {
+				t.Fatalf("%s %q: got %v want %v", id, text, got, want)
+			}
+			for i := range got {
+				if got[i] != want[i] {
+					t.Fatalf("%s %q: got %v want %v", id, text, got, want)
+				}
+			}
+		}
 	}
 }

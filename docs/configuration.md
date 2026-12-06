@@ -224,7 +224,7 @@ How it works:
 - On an SSE stream `block` cannot change the status that was already sent: the stream ends with a JSON-RPC error event instead.
 - Findings are written to the audit entry as `"dlp": {"<rule id>": <count>}` and counted in `mcpx_dlp_findings_total`. The matched text is never logged. See [observability](observability.md).
 
-What it does not catch is listed in the [security model](security-model.md#data-loss-prevention-limits). Cost: reading and rewriting a 1 MiB reply takes about 40 ms with the default groups and about 150 ms with `payment_card` and `iban` on top (one core, Intel Core Ultra 7 155H; see the PR for the benchmark).
+What it does not catch is listed in the [security model](security-model.md#data-loss-prevention-limits). Cost: reading and rewriting a 1 MiB reply of ordinary text takes about 35 ms with the default groups and about 40 ms with `payment_card` and `iban` on top. A reply made of nothing but digit groups is the worst case for those two rules: about 10 to 100 ms per MiB for repeated card or IBAN numbers, and up to about 0.4 s per MiB for very short groups such as `1 ` or `AB12 `. Scan time grows in a straight line with reply size (one core, Intel Core Ultra 7 155H; `go test ./internal/dlp -bench 'DigitHeavy|1MiB'`).
 
 ## Rate Limiting
 

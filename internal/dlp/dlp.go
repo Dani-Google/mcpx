@@ -45,6 +45,10 @@ type rule struct {
 	// prefix, so a card number followed by a CVV, or an IBAN followed by a
 	// currency code, is still found.
 	validate func(text string, start, end int) int
+	// find, when set, replaces the regex as the candidate finder: it returns
+	// the next candidate at or after pos (end < 0: none). The digit rules use
+	// it so a failed candidate costs a constant amount, not a fresh regex search.
+	find func(text string, pos int) (start, end int)
 	// hints, when set, are literals of which at least one must occur in a
 	// string for the regex to be tried: a substring check is far cheaper
 	// than running the regex over every string.
@@ -112,12 +116,14 @@ var builtin = map[string][]rule{
 	}},
 	"payment_card": {{
 		id:       "payment_card",
-		re:       regexp.MustCompile(`\d(?:[ -]?\d){12,18}`),
+		re:       regexp.MustCompile(`\d(?:[ -]?\d){12,18}`), // the spec findCard follows (kept in step by TestFastPathMatchesReference)
+		find:     findCard,
 		validate: validCard,
 	}},
 	"iban": {{
 		id:       "iban",
-		re:       regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`),
+		re:       regexp.MustCompile(`[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`), // the spec findIBAN follows; ibanMaxLen must cover its longest match
+		find:     findIBAN,
 		validate: validIBAN,
 	}},
 }
@@ -191,11 +197,18 @@ func (s *Scanner) matches(text string) []span {
 		// A validator may accept less than the regex matched, so the search
 		// resumes where the accepted part ends: what follows may be another match.
 		for pos := 0; pos < len(text); {
-			loc := r.re.FindStringIndex(text[pos:])
-			if loc == nil {
-				break
+			var start, end int
+			if r.find != nil {
+				if start, end = r.find(text, pos); end < 0 {
+					break
+				}
+			} else {
+				loc := r.re.FindStringIndex(text[pos:])
+				if loc == nil {
+					break
+				}
+				start, end = pos+loc[0], pos+loc[1]
 			}
-			start, end := pos+loc[0], pos+loc[1]
 			next := end
 			if r.validate != nil {
 				n := r.validate(text, start, end)
@@ -461,14 +474,58 @@ func containsAny(text string, hints []string) bool {
 	return false
 }
 
-func digitsOnly(s string) string {
-	b := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] >= '0' && s[i] <= '9' {
-			b = append(b, s[i])
+// findCard returns the next candidate for the payment_card regex
+// `\d(?:[ -]?\d){12,18}` at or after pos: 13 to 19 digits, a single space or
+// dash allowed between two digits, taken greedily. Only the start of a digit
+// run (or a digit after a separator) can start a card (validCard rejects the
+// middle of a run), so every other position is skipped in O(1).
+func findCard(text string, pos int) (int, int) {
+	n := len(text)
+	for i := pos; i < n; i++ {
+		if !isDigit(text[i]) || (i > 0 && isDigit(text[i-1])) {
+			continue
+		}
+		digits, j := 1, i+1
+		for digits < 19 {
+			if j < n && isDigit(text[j]) {
+				digits++
+				j++
+			} else if j+1 < n && (text[j] == ' ' || text[j] == '-') && isDigit(text[j+1]) {
+				digits++
+				j += 2
+			} else {
+				break
+			}
+		}
+		if digits >= 13 {
+			return i, j
 		}
 	}
-	return string(b)
+	return -1, -1
+}
+
+// ibanMaxLen is the longest text the IBAN regex can match: 4 characters, then
+// 8 groups of an optional space and 4 characters.
+const ibanMaxLen = 4 + 8*5
+
+var ibanAnchored = regexp.MustCompile(`^[A-Z]{2}[0-9]{2}(?: ?[A-Z0-9]{1,4}){3,8}`)
+
+// findIBAN is the IBAN regex made cheap on digit-heavy text: a plain loop
+// finds the next two letters and two digits, and only there is the regex run,
+// on a window no longer than a match can be.
+func findIBAN(text string, pos int) (int, int) {
+	n := len(text)
+	for i := pos; i+3 < n; i++ {
+		c := text[i]
+		if c < 'A' || c > 'Z' || text[i+1] < 'A' || text[i+1] > 'Z' || !isDigit(text[i+2]) || !isDigit(text[i+3]) {
+			continue
+		}
+		w := text[i:min(n, i+ibanMaxLen)]
+		if loc := ibanAnchored.FindStringIndex(w); loc != nil {
+			return i, i + loc[1]
+		}
+	}
+	return -1, -1
 }
 
 // validCard accepts the longest prefix of the candidate that is 13-19 digits,
@@ -478,18 +535,34 @@ func validCard(text string, start, end int) int {
 	if start > 0 && isDigit(text[start-1]) {
 		return 0 // the middle of a longer digit run
 	}
+	tail := 0 // digits in text[e:end]
+	head := 0 // digits in text[start:e]
+	for i := start; i < end; i++ {
+		if isDigit(text[i]) {
+			head++
+		}
+	}
 	for e := end; e > start; e-- {
+		if e < end && isDigit(text[e]) {
+			tail++
+			head--
+		}
+		if head < 13 {
+			break // too few digits left, and it only shrinks
+		}
 		if e == end {
 			if end < len(text) && isDigit(text[end]) {
 				continue // the regex stopped inside a longer digit run
 			}
-		} else if (text[e] != ' ' && text[e] != '-') || len(digitsOnly(text[e:end])) > 4 {
-			continue // cut only at a separator, and drop at most a short tail (a CVV, a year)
+		} else if text[e] != ' ' && text[e] != '-' {
+			continue // cut only at a separator
+		} else if tail > 4 {
+			break // drop at most a short tail (a CVV, a year); it only grows
 		}
-		if text[e-1] < '0' || text[e-1] > '9' {
+		if !isDigit(text[e-1]) {
 			continue
 		}
-		if luhnOK(digitsOnly(text[start:e])) {
+		if luhnOK(text[start:e]) {
 			return e - start
 		}
 	}
@@ -498,48 +571,69 @@ func validCard(text string, start, end int) int {
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-func luhnOK(d string) bool {
-	if len(d) < 13 || len(d) > 19 || strings.Count(d, d[:1]) == len(d) {
-		return false
-	}
-	sum, alt := 0, false
-	for i := len(d) - 1; i >= 0; i-- {
-		n := int(d[i] - '0')
-		if alt {
-			n *= 2
-			if n > 9 {
-				n -= 9
+// luhnOK reports whether the digits of s (anything else is skipped) are 13 to
+// 19 in number, not all the same, and pass the Luhn check. It does not allocate.
+func luhnOK(s string) bool {
+	sum, n, same := 0, 0, true
+	var last byte
+	for i := len(s) - 1; i >= 0; i-- {
+		c := s[i]
+		if !isDigit(c) {
+			continue
+		}
+		if n > 0 && c != last {
+			same = false
+		}
+		last = c
+		d := int(c - '0')
+		if n%2 == 1 {
+			d *= 2
+			if d > 9 {
+				d -= 9
 			}
 		}
-		sum += n
-		alt = !alt
+		sum += d
+		n++
 	}
-	return sum%10 == 0
+	return n >= 13 && n <= 19 && !same && sum%10 == 0
 }
 
 // validIBAN accepts the longest prefix of the candidate that is 15-34
 // characters (spaces not counted), passes the ISO 13616 mod 97 checksum and
 // ends at a space or the end of the candidate.
 func validIBAN(text string, start, end int) int {
-	for e := end; e > start; e-- {
+	for e := end; e-start >= 15; e-- { // fewer than 15 characters cannot be an IBAN
 		if e < end && text[e] != ' ' {
 			continue
 		}
-		if ibanOK(strings.ReplaceAll(text[start:e], " ", "")) {
+		if ibanOK(text[start:e]) {
 			return e - start
 		}
 	}
 	return 0
 }
 
+// ibanOK checks s with its spaces ignored. It does not allocate.
 func ibanOK(s string) bool {
-	if len(s) < 15 || len(s) > 34 {
+	var buf [34]byte
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == ' ' {
+			continue
+		}
+		if n == len(buf) {
+			return false
+		}
+		buf[n] = s[i]
+		n++
+	}
+	if n < 15 {
 		return false
 	}
-	s = s[4:] + s[:4]
 	rem := 0
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	// The first four characters move to the end.
+	for k := 4; k < n+4; k++ {
+		c := buf[k%n]
 		switch {
 		case c >= '0' && c <= '9':
 			rem = (rem*10 + int(c-'0')) % 97
