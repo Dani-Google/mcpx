@@ -400,8 +400,12 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		handler = rl.Global()(handler)
 	}
 
+	// Built once so the OAuth validator (and its JWKS cache) is shared by
+	// /mcp/ and, when ops.require_auth is on, the operational endpoints.
+	authMW := func(h http.Handler) http.Handler { return h }
 	if cfg.Auth != nil && cfg.Auth.Enabled {
-		handler = auth.Middleware(*cfg.Auth)(handler)
+		authMW = auth.Middleware(*cfg.Auth)
+		handler = authMW(handler)
 	}
 
 	// Tracing wraps just outside auth so the root span covers auth, rate
@@ -470,13 +474,33 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		handler = cors.Middleware(cors.DefaultConfig(), handler)
 	}
 
+	// ops.require_auth puts /health, /servers and /metrics behind the same
+	// auth as /mcp/. Validate guarantees auth is enabled then. The Origin
+	// check stays outermost, and the protected-resource metadata route below
+	// is never wrapped: clients read it before they have a token.
+	opsRoute := func(h http.Handler) http.Handler { return statusRoute(h) }
+	if cfg.Ops != nil && cfg.Ops.RequireAuth {
+		opsRoute = func(h http.Handler) http.Handler {
+			// Failed logins here count in mcpx_auth_failures_total, like
+			// failures on /mcp/, so guessing against /metrics shows up.
+			counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				rw := &responseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+				authMW(h).ServeHTTP(rw, r)
+				if rw.statusCode == http.StatusUnauthorized {
+					mc.RecordAuthFailure()
+				}
+			})
+			return statusRoute(counted)
+		}
+	}
+
 	mux := http.NewServeMux()
 	mux.Handle("/mcp/", handler)
-	mux.Handle("/health", statusRoute(checker.Handler()))
-	mux.Handle("/servers", statusRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("/health", opsRoute(checker.Handler()))
+	mux.Handle("/servers", opsRoute(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serversHandler(w, r, cfg)
 	})))
-	mux.Handle("/metrics", statusRoute(mc.Handler()))
+	mux.Handle("/metrics", opsRoute(mc.Handler()))
 
 	// When acting as an OAuth 2.1 resource server, publish RFC 9728 Protected
 	// Resource Metadata so clients can discover the authorization server.

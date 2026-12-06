@@ -809,3 +809,29 @@ func TestAllowedHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestOpsRequireAuth(t *testing.T) {
+	base := "listen: \":8080\"\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n"
+	ok := []struct{ name, extra string }{
+		{"default open", ""},
+		{"explicit false", "ops:\n  require_auth: false\n"},
+		{"bearer", "ops:\n  require_auth: true\nauth:\n  enabled: true\n  type: bearer\n  token: t\n"},
+		{"api_key", "ops:\n  require_auth: true\nauth:\n  enabled: true\n  type: api_key\n  token: t\n"},
+	}
+	for _, tt := range ok {
+		t.Run(tt.name, func(t *testing.T) { loadFromString(t, base+tt.extra) })
+	}
+	bad := []struct{ name, extra string }{
+		{"no auth block", "ops:\n  require_auth: true\n"},
+		{"auth disabled", "ops:\n  require_auth: true\nauth:\n  enabled: false\n  type: bearer\n  token: t\n"},
+		{"type none", "ops:\n  require_auth: true\nauth:\n  enabled: true\n  type: none\n"},
+		{"unknown ops key", "ops:\n  require_authh: true\n"},
+	}
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := loadFromStringErr(base + tt.extra); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+}

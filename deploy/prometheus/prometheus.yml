@@ -14,3 +14,21 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["mcpx:8080"]
+
+    # If mcpx runs with `ops.require_auth: true`, /metrics needs the gateway
+    # credential. For auth.type bearer or oauth, put the token in a file and
+    # point Prometheus at it:
+    #
+    # authorization:
+    #   type: Bearer              # the default
+    #   credentials_file: /etc/prometheus/mcpx-token
+    #
+    # For auth.type api_key (header X-API-Key unless auth.header says
+    # otherwise), send the key with http_headers (needs Prometheus 2.55 or
+    # newer; the demo compose file pins an older image):
+    #
+    # http_headers:
+    #   X-API-Key:
+    #     files: [/etc/prometheus/mcpx-key]
+    #
+    # OAuth access tokens expire, so refresh the token file before they do.

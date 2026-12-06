@@ -67,6 +67,11 @@ auth:
   # For oauth, the client identity comes from a JWT claim (default "sub"):
   # identity_claim: sub
 
+# Operational endpoints /health, /servers and /metrics are open by default.
+# Uncomment to put them behind the auth above (needs auth.enabled).
+# ops:
+#   require_auth: true
+
 # Per-client policy overrides. The effective decision is the INTERSECTION
 # of the server policy and the client's override: both must allow a call.
 # Overrides can only restrict, never widen, the server baseline. Clients

@@ -78,6 +78,9 @@ type Config struct {
 	// client or backend cannot exhaust memory. Unset fields take safe
 	// defaults; see EffectiveLimits.
 	Limits *LimitsConfig `yaml:"limits"`
+	// Ops configures the operational endpoints /health, /servers and
+	// /metrics. Unset: they are open, as before.
+	Ops *OpsConfig `yaml:"ops"`
 
 	// loadStarted is when Load began reading the file; see LoadStarted.
 	loadStarted time.Time
@@ -757,6 +760,17 @@ type AuthConfig struct {
 	IdentityClaim string `yaml:"identity_claim"`
 }
 
+// OpsConfig configures the operational endpoints /health, /servers and
+// /metrics.
+type OpsConfig struct {
+	// RequireAuth puts the three endpoints behind the same auth as /mcp/
+	// (bearer, api_key or oauth). Default false: they are open, so a
+	// Prometheus scraper needs no credentials. The OAuth protected resource
+	// metadata route stays open either way, as clients read it before they
+	// have a token. Needs auth.enabled with a type other than "none".
+	RequireAuth bool `yaml:"require_auth"`
+}
+
 // ClientCredential is a named bearer/api_key token.
 type ClientCredential struct {
 	Name  string `yaml:"name"`
@@ -979,6 +993,12 @@ func (c *Config) Validate() error {
 					return fmt.Errorf("server %q: cache.tools.%s.ttl must not be negative", srv.Name, tool)
 				}
 			}
+		}
+	}
+
+	if c.Ops != nil && c.Ops.RequireAuth {
+		if c.Auth == nil || !c.Auth.Enabled || c.Auth.Type == "none" || c.Auth.Type == "" {
+			return fmt.Errorf("ops.require_auth needs auth.enabled with auth.type bearer, api_key or oauth")
 		}
 	}
 

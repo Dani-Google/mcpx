@@ -124,6 +124,21 @@ Each JWKS key is bound to the algorithms its type permits. RSA keys verify `RS*`
 
 The credential a client presents to mcpx (the `Authorization` header, or the API-key header) is stripped once it is verified and is **never forwarded to a backend**. Backends that need their own credentials get them through secret injection, described next.
 
+### Protecting `/health`, `/servers` and `/metrics`
+
+By default these three endpoints are open: auth wraps only `/mcp/`. That keeps a Prometheus scraper simple, but anyone who can reach the port can read backend names and URLs (`/servers`), per-backend health and each server's `allow_tools` and `deny_tools` (`/health`), and tool and client names with traffic counts (`/metrics`). Leave them open when the port is only reachable from a trusted network. Turn on `ops.require_auth` when the gateway is reachable by anyone you do not fully trust:
+
+```yaml
+auth:
+  enabled: true
+  type: bearer
+  token: "${env:MCPX_TOKEN}"
+ops:
+  require_auth: true     # default false
+```
+
+With it on, the three endpoints use the same check as `/mcp/` and work with `bearer`, `api_key` and `oauth`: no credentials gives `401`, valid credentials give `200`. The config is rejected unless `auth.enabled` is true and `auth.type` is not `none`. The Origin and Host checks still run first. `/.well-known/oauth-protected-resource` stays open, because clients read it before they have a token. Failed attempts count in `mcpx_auth_failures_total`. `/health` needs the credential too, so a container or load balancer probe that cannot send a header will fail: keep it open, or probe a different way. Any named client in `auth.clients` can read the endpoints; there is no separate ops credential. The setting applies on reload. Scrape config for Prometheus is in [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml).
+
 ## Secret Injection
 
 Keep backend credentials in the gateway so clients never see them. `servers[].headers` is set on every request forwarded to that backend and replaces any client header with the same name. Values can reference secrets instead of holding them in plain text:

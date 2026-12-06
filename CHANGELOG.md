@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `ops.require_auth` (default `false`): puts `/health`, `/servers` and `/metrics`
+  behind the same auth as `/mcp/` (bearer, API key or OAuth), so they return
+  `401` without credentials. The default keeps them open, which is what a
+  Prometheus scraper without credentials needs. The OAuth protected resource
+  metadata route stays open. The key is rejected when auth is not enabled.
+  See the Prometheus example in `deploy/prometheus/prometheus.yml`.
 - `allowed_hosts` (next to `listen`): the `Host` header values the gateway
   answers, matched case-insensitively and port-aware (`gw.example.com`,
   `gw.example.com:8443`, `127.0.0.1`, `[::1]`; no port means any port).
