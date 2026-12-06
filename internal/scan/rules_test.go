@@ -228,3 +228,43 @@ func TestRuleCatalogIsConsistent(t *testing.T) {
 		ids[r.ID], names[r.Name] = true, true
 	}
 }
+
+// Playwright MCP marks every tool that is not read-only with
+// destructiveHint: true. Those hover/resize/close tools must not read as
+// "runs commands, deletes data or moves money".
+func TestDestructiveHintAloneIsNotCommandExecution(t *testing.T) {
+	for _, n := range []string{"browser_hover", "browser_resize", "browser_close", "browser_navigate_back", "browser_click"} {
+		raw := json.RawMessage(`{"name":"` + n + `","annotations":{"destructiveHint":true}}`)
+		f, ok := rulesOf(AnalyzeTool("s", raw))["high-risk-capability"]
+		if !ok {
+			t.Fatalf("%s: destructiveHint ignored (a real server claim must still be reported)", n)
+		}
+		if f.Severity != SevInfo || strings.Contains(f.Message, "run commands") || !strings.Contains(f.Message, "destructiveHint") {
+			t.Errorf("%s: message %q should name the server's hint, not command execution", n, f.Message)
+		}
+	}
+}
+
+func TestHighRiskNameKeepsCommandWording(t *testing.T) {
+	for _, n := range []string{"run_shell_command", "exec", "delete_file", "drop_table", "write_file", "transfer_funds", "payment", "send_money", "kill_process", "withdraw"} {
+		f, ok := rulesOf(AnalyzeTool("s", tool(n, "x")))["high-risk-capability"]
+		if !ok {
+			t.Errorf("%s not flagged", n)
+			continue
+		}
+		if !strings.Contains(f.Message, "run commands, delete data, or move money") {
+			t.Errorf("%s: message %q", n, f.Message)
+		}
+	}
+	// A name match wins even when the hint is also set.
+	raw := json.RawMessage(`{"name":"delete_file","annotations":{"destructiveHint":true}}`)
+	if f := rulesOf(AnalyzeTool("s", raw))["high-risk-capability"]; !strings.Contains(f.Message, "Tool name suggests") {
+		t.Errorf("message = %q", f.Message)
+	}
+	// Generic words that are not capabilities.
+	for _, n := range []string{"browser_hover", "browser_resize", "browser_navigate_back", "reformat", "payload", "permit"} {
+		if _, ok := rulesOf(AnalyzeTool("s", tool(n, "x")))["high-risk-capability"]; ok {
+			t.Errorf("%s wrongly flagged", n)
+		}
+	}
+}

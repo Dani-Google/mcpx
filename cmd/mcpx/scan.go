@@ -56,6 +56,8 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 	concurrency := fs.Int("concurrency", 4, "servers to scan at once")
 	cleanEnv := fs.Bool("clean-env", false, "start stdio servers with only PATH, HOME and their own env entries, not this shell's environment")
 	noColor := fs.Bool("no-color", false, "disable colored text output")
+	verbose := fs.Bool("verbose", false, "list every INFO finding and show the stderr lines the scanned servers write (hidden by default)")
+	fs.BoolVar(verbose, "v", false, "shorthand for --verbose")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, scanUsage)
 		fs.PrintDefaults()
@@ -116,6 +118,9 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		CleanEnv:       *cleanEnv,
 		Version:        version,
 	}
+	if *verbose && *format == "text" && !*emitConfig {
+		opts.ChildStderr = stderr
+	}
 	// Live progress only for a human watching a terminal; it goes to stderr
 	// so it never mixes into piped JSON, SARIF, or YAML.
 	if *format == "text" && !*emitConfig && isTerminal(stderr) {
@@ -154,6 +159,7 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 		rep.WriteText(out, scan.TextOptions{
 			Color:       !*noColor && scan.ColorEnabled(stdout),
 			MinSeverity: minSeverity,
+			Verbose:     *verbose,
 		})
 	}
 	if err == nil {

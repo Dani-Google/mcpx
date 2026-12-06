@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -49,8 +52,63 @@ func Fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 // one fails with an error that names the limit; the scan then counts it as
 // not checked, never as clean.
 func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clientVersion string, lim config.Limits) (*Inventory, error) {
+	return fetch(ctx, s, timeout, clientVersion, lim, nil)
+}
+
+// stderrTail keeps the last few lines a child server wrote to stderr, so a
+// failed start can say why without the lines ever being printed.
+type stderrTail struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+const stderrTailLines = 3
+
+func (t *stderrTail) add(line string) {
+	line = cleanLine(line)
+	if line == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.lines = append(t.lines, line)
+	if len(t.lines) > stderrTailLines {
+		t.lines = t.lines[1:]
+	}
+}
+
+func (t *stderrTail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return clip(strings.Join(t.lines, " | "), 300)
+}
+
+// cleanLine drops control characters (ANSI escapes, carriage returns) from a
+// line an untrusted server wrote, so it cannot repaint or forge report lines
+// on the terminal or smuggle them into JSON and SARIF output.
+func cleanLine(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+// quietLogger shows only errors from the stdio client. The gateway's INFO
+// lines ("stdio backend started") mean nothing in a scan, and a WARN such as
+// "backend exited" only repeats the failure the report already shows.
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+}
+
+// fetch is FetchWithLimits plus an optional writer that receives each line a
+// stdio server writes to stderr, prefixed with the server name. Without it
+// those lines are only kept (last few) to explain a failure.
+func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion string, lim config.Limits, childStderr io.Writer) (inv *Inventory, err error) {
 	switch s.Transport {
 	case "stdio":
+		tail := &stderrTail{}
 		c := stdio.NewClient(s.Name, stdio.Config{
 			Command:        s.Command,
 			Args:           s.Args,
@@ -61,8 +119,24 @@ func FetchWithLimits(ctx context.Context, s Server, timeout time.Duration, clien
 			RequestTimeout: timeout,
 			MaxLineBytes:   int(max(lim.MaxResponseBytes, lim.MaxToolsListBytes)),
 			LimitName:      "limits.max_response_bytes or limits.max_tools_list_bytes",
+			Logger:         quietLogger(),
+			OnStderr: func(line string) {
+				tail.add(line)
+				if childStderr != nil {
+					if line = cleanLine(line); line != "" {
+						fmt.Fprintf(childStderr, "[%s] %s\n", s.Name, line)
+					}
+				}
+			},
 		})
-		defer func() { _ = c.Close() }()
+		defer func() {
+			_ = c.Close()
+			if err != nil {
+				if t := tail.String(); t != "" {
+					err = fmt.Errorf("%w (server said: %s)", err, t)
+				}
+			}
+		}()
 		var seq int
 		call := func(ctx context.Context, method string, params any) (json.RawMessage, error) {
 			seq++

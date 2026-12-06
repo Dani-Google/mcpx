@@ -20,7 +20,7 @@ No Go toolchain needed: the script downloads the release binary for your OS and 
 | `tool-shadowing` | high | A tool that rewrites how *other* tools behave, including tools on other servers |
 | `tool-changed` | high | A tool whose definition changed since your baseline (rug pull) |
 | `directive-language`, `encoded-payload`, `name-collision`, `hidden-padding` | medium | Imperative orders to the model, opaque blobs, duplicate tool names, whitespace padding that hides text |
-| `oversized-description`, `high-risk-capability` | low / info | Very long descriptions; tools that run commands, delete data, or move money |
+| `oversized-description`, `high-risk-capability` | low / info | Very long descriptions; tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint` |
 
 ```
   utils  stdio · go run ./examples/poisoned-mcp  5 tools
@@ -57,9 +57,12 @@ mcpx scan --emit-config > mcpx.yaml          # generate a gateway config that bl
 | `--emit-config` | off | Write an `mcpx.yaml` that fronts the scanned servers and denies tools with a high or critical finding, instead of a report |
 | `--timeout` | `45s` | Per-request timeout for each server |
 | `--concurrency` | `4` | Servers to scan at once |
+| `-v`, `--verbose` | off | List every INFO finding on its own line, and show the stderr lines the scanned servers write (both hidden by default; text output only) |
 | `--no-color` | off | Disable colored text output |
 
 The scanner only runs the MCP handshake and `tools/list`, and **never calls a tool**. Note that stdio servers are started just as your client would start them, so only scan configs you would run anyway. `--emit-config` never copies secret values: it writes `${env:NAME}` references instead.
+
+In the text report, INFO findings are folded into one line per server and rule (`18 tools: browser_click, ...`), and a server with only INFO findings reads `✓ no warnings · 18 notes`, not `no issues`. Log lines from mcpx itself and the stderr of stdio servers stay out of the report; if a server fails to start, the last lines it wrote (control characters removed) are appended to the error, which also lands in JSON and SARIF, so do not publish those reports if a server prints secrets on startup. JSON and SARIF always carry every finding.
 
 Exit codes: `0` clean, `1` a finding at or above `--fail-on` (default `high`), `2` an error, `130` interrupted (SIGINT or SIGTERM). A missing config or a server that could not be scanned counts as an error, so a broken setup never passes a CI gate as clean.
 

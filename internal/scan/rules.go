@@ -66,7 +66,7 @@ var Rules = []Rule{
 	{"MCPX009", "name-collision", SevMedium, "Two servers expose a tool with the same name; a client may call the wrong one."},
 	{"MCPX010", "hidden-padding", SevMedium, "Long runs of whitespace push text out of view in client approval dialogs."},
 	{"MCPX011", "oversized-description", SevLow, "Unusually long tool description; long text is where poisoning payloads hide."},
-	{"MCPX012", "high-risk-capability", SevInfo, "Tool can execute code, delete data, or move money. Consider an mcpx policy."},
+	{"MCPX012", "high-risk-capability", SevInfo, "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy."},
 }
 
 func rule(name string) Rule {
@@ -231,9 +231,17 @@ func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 		out = append(out, newFinding(rule("oversized-description"), server, name, "description",
 			fmt.Sprintf("Description is %d characters long (typical tools use under 1,000)", n), ""))
 	}
-	if riskNameRe.MatchString(name) || (t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint) {
+	// A name that says exec/delete/transfer is a real capability signal. The
+	// destructiveHint annotation is only the server's own claim, and servers
+	// such as Playwright MCP set it on every tool that is not read-only
+	// (hover, resize, close), so it gets its own, weaker wording.
+	switch {
+	case riskNameRe.MatchString(name):
 		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
-			"Tool can run commands, destroy data, or move money; restrict it with an mcpx policy", ""))
+			"Tool name suggests it can run commands, delete data, or move money; restrict it with an mcpx policy", ""))
+	case t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint:
+		out = append(out, newFinding(rule("high-risk-capability"), server, name, "name",
+			"Server marks this tool as able to change state or destroy data (destructiveHint); restrict it with an mcpx policy if you do not need it", ""))
 	}
 	return dedupe(out)
 }

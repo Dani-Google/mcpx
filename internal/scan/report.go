@@ -92,6 +92,9 @@ type TextOptions struct {
 	Color bool
 	// MinSeverity hides findings below it (they still count in the summary).
 	MinSeverity Severity
+	// Verbose lists every INFO finding on its own. By default INFO findings
+	// are folded into one line per server and rule.
+	Verbose bool
 }
 
 // WriteText renders the report for a terminal.
@@ -127,8 +130,13 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		switch {
 		case s.Error != "" && len(s.Tools) == 0:
 			status = p.red("✗ " + s.Error)
-		case countAtLeast(fs, SevLow) == 0:
+		case len(fs) == 0:
 			status = p.green("✓ no issues")
+		case countAtLeast(fs, SevLow) == 0:
+			status = p.green("✓ no warnings")
+			if n := countAtLeast(fs, max(SevInfo, o.MinSeverity)); n > 0 {
+				status += p.dim(" · " + plural(n, "note"))
+			}
 		default:
 			status = p.red(plural(countAtLeast(fs, SevLow), "issue"))
 		}
@@ -137,9 +145,21 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		if s.Error != "" && len(s.Tools) > 0 {
 			fmt.Fprintf(w, "     %s\n", p.red("! "+s.Error))
 		}
+		grouped := map[string]*infoGroup{}
+		var order []string
 		for _, f := range fs {
 			if f.Severity < o.MinSeverity {
 				hidden++
+				continue
+			}
+			if f.Severity == SevInfo && !o.Verbose {
+				key := f.Rule + "\x00" + f.Message
+				if grouped[key] == nil {
+					grouped[key] = &infoGroup{first: f}
+					order = append(order, key)
+				}
+				g := grouped[key]
+				g.tools = append(g.tools, f.Tool)
 				continue
 			}
 			where := f.Location
@@ -152,6 +172,16 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 				fmt.Fprintf(w, "              %s\n", p.dim("“"+f.Evidence+"”"))
 			}
 		}
+		for _, key := range order {
+			g := grouped[key]
+			names := uniqueNonEmpty(g.tools)
+			where := g.first.Location
+			if len(names) > 0 {
+				where = plural(len(names), "tool") + ": " + joinMax(names, 5)
+			}
+			fmt.Fprintf(w, "     %s %s  %s\n", p.sev(SevInfo), p.bold(g.first.Rule), p.dim(where))
+			fmt.Fprintf(w, "              %s\n", g.first.Message)
+		}
 	}
 
 	c := r.Counts()
@@ -162,9 +192,12 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 			parts = append(parts, fmt.Sprintf("%d %s", c[s], s))
 		}
 	}
-	if len(parts) == 0 {
+	switch {
+	case len(parts) == 0:
 		fmt.Fprintln(w, p.green("no issues found"))
-	} else {
+	case r.Worst() == SevInfo:
+		fmt.Fprintln(w, p.green("no warnings")+", "+plural(c[SevInfo], "info note"))
+	default:
 		fmt.Fprintln(w, strings.Join(parts, ", "))
 	}
 	if hidden > 0 {
@@ -178,6 +211,31 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		fmt.Fprintln(w, "      definitions, and audit every call:")
 		fmt.Fprintln(w, "        mcpx scan --emit-config > mcpx.yaml && mcpx -c mcpx.yaml")
 	}
+}
+
+// infoGroup folds the INFO findings of one rule and message on one server.
+type infoGroup struct {
+	first Finding
+	tools []string
+}
+
+func uniqueNonEmpty(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func joinMax(names []string, max int) string {
+	if len(names) <= max {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s, +%d more", strings.Join(names[:max], ", "), len(names)-max)
 }
 
 func countAtLeast(fs []Finding, min Severity) int {

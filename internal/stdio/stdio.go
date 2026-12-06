@@ -80,6 +80,21 @@ type Config struct {
 	// LimitName is the config field to name in the error for a reply over
 	// MaxLineBytes, e.g. "limits.max_response_bytes".
 	LimitName string
+	// Logger receives the client's own log lines; nil means slog.Default().
+	// `mcpx scan` passes a warnings-only logger so a report is not preceded
+	// by gateway-style INFO lines.
+	Logger *slog.Logger
+	// OnStderr, when set, receives each line the child writes to stderr
+	// instead of it being logged. It is called from one goroutine at a time
+	// per child.
+	OnStderr func(line string)
+}
+
+func (c *Client) log() *slog.Logger {
+	if c.cfg.Logger != nil {
+		return c.cfg.Logger
+	}
+	return slog.Default()
 }
 
 // FromServerConfig maps a stdio server's YAML config onto a spawn Config.
@@ -325,16 +340,20 @@ func (c *Client) ensureStartedLocked() error {
 	c.gen++
 	c.running = true
 	c.lastErr = nil
-	slog.Info("stdio backend started", "server", c.name, "command", c.cfg.Command, "pid", cmd.Process.Pid)
+	c.log().Info("stdio backend started", "server", c.name, "command", c.cfg.Command, "pid", cmd.Process.Pid)
 
-	go c.drainStderr(stderr)
-	go c.readLoop(cmd, stdout, c.gen, c.exited)
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		c.drainStderr(stderr)
+	}()
+	go c.readLoop(cmd, stdout, c.gen, c.exited, drained)
 
 	// A respawned child has lost the handshake the clients already
 	// performed; replay it so their sessions keep working.
 	if c.initParams != nil {
 		if err := c.replayInitLocked(); err != nil {
-			slog.Warn("stdio handshake replay failed", "server", c.name, "error", err)
+			c.log().Warn("stdio handshake replay failed", "server", c.name, "error", err)
 		}
 	}
 	return nil
@@ -385,7 +404,7 @@ func (c *Client) replayInitLocked() error {
 
 // readLoop delivers child responses to their waiting callers until the
 // child's stdout closes, then reaps the process and fails its stragglers.
-func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}) {
+func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, drained <-chan struct{}) {
 	sc := bufio.NewScanner(stdout)
 	maxLine := c.cfg.MaxLineBytes
 	if maxLine <= 0 {
@@ -400,18 +419,18 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		}
 		var msg wireMsg
 		if err := json.Unmarshal(line, &msg); err != nil {
-			slog.Warn("stdio backend sent invalid JSON", "server", c.name, "error", err)
+			c.log().Warn("stdio backend sent invalid JSON", "server", c.name, "error", err)
 			continue
 		}
 		if msg.Method != "" {
 			// Server-initiated requests and notifications (sampling,
 			// progress, logging) have no addressable client here.
-			slog.Debug("dropping server-initiated stdio message", "server", c.name, "method", msg.Method)
+			c.log().Debug("dropping server-initiated stdio message", "server", c.name, "method", msg.Method)
 			continue
 		}
 		var id uint64
 		if err := json.Unmarshal(msg.ID, &id); err != nil {
-			slog.Warn("stdio backend reply has unknown id", "server", c.name, "id", string(msg.ID))
+			c.log().Warn("stdio backend reply has unknown id", "server", c.name, "id", string(msg.ID))
 			continue
 		}
 		c.pmu.Lock()
@@ -430,8 +449,15 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		// The child is still alive but its stream is no longer parseable.
 		// Kill it, otherwise Wait would block until it exits by itself.
 		tooLong = true
-		slog.Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
+		c.log().Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
 		_ = cmd.Process.Kill()
+	}
+	// Let the stderr reader finish before Wait closes its pipe, or the
+	// child's last words (often why it died) are lost. Bounded, because a
+	// grandchild may hold the pipe open.
+	select {
+	case <-drained:
+	case <-time.After(time.Second):
 	}
 	err := cmd.Wait()
 
@@ -450,7 +476,7 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 	close(exited)
 
 	if !closed {
-		slog.Warn("stdio backend exited", "server", c.name, "command", c.cfg.Command, "error", err)
+		c.log().Warn("stdio backend exited", "server", c.name, "command", c.cfg.Command, "error", err)
 	}
 	// Fail callers still waiting on this generation; newer generations'
 	// callers are untouched.
@@ -485,8 +511,15 @@ func (c *Client) drainStderr(r io.Reader) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	for sc.Scan() {
-		slog.Info("stdio backend stderr", "server", c.name, "line", sc.Text())
+		if c.cfg.OnStderr != nil {
+			c.cfg.OnStderr(sc.Text())
+			continue
+		}
+		c.log().Info("stdio backend stderr", "server", c.name, "line", sc.Text())
 	}
+	// A line over the buffer stops the scanner; keep draining so the child
+	// never blocks on a full pipe.
+	_, _ = io.Copy(io.Discard, r)
 }
 
 // Probe reports backend health for /health: a running child is healthy and
@@ -517,7 +550,7 @@ func (c *Client) Close() error {
 	select {
 	case <-exited:
 	case <-time.After(shutdownGrace):
-		slog.Warn("stdio backend ignored stdin close, killing", "server", c.name, "pid", cmd.Process.Pid)
+		c.log().Warn("stdio backend ignored stdin close, killing", "server", c.name, "pid", cmd.Process.Pid)
 		if err := cmd.Process.Kill(); err != nil {
 			return err
 		}

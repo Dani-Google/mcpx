@@ -80,6 +80,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `mcpx scan` text output is quieter on first run: the gateway's `INFO stdio
+  backend started` lines and the stderr of scanned servers no longer print
+  above the report (`-v`/`--verbose` shows the server stderr; a server that
+  fails to start still gets its last stderr lines in the error). INFO
+  findings are folded into one line per server and rule, a server with only
+  INFO findings reads `✓ no warnings` instead of `✓ no issues`, and
+  `--verbose` lists each finding. JSON and SARIF carry every finding as before, with the
+  new `high-risk-capability` wording.
+- `high-risk-capability` now says why it fired: a tool name that suggests
+  command execution, deletion or payments, or the server's own
+  `destructiveHint` annotation (which Playwright MCP sets on every
+  non-read-only tool, such as `browser_hover`). Detection is unchanged.
 - **Breaking for loopback gateways reached under another name:** when `listen`
   is a loopback address (`127.0.0.1:...`, `[::1]:...`, `localhost:...`) and
   `allowed_hosts` is not set, a request whose `Host` header is not

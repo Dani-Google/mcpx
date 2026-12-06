@@ -378,11 +378,11 @@
                 "level": "note"
               },
               "fullDescription": {
-                "text": "Tool can execute code, delete data, or move money. Consider an mcpx policy."
+                "text": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy."
               },
               "help": {
-                "text": "Tool can execute code, delete data, or move money. Consider an mcpx policy. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
-                "markdown": "Tool can execute code, delete data, or move money. Consider an mcpx policy.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability)"
+                "text": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
+                "markdown": "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability)"
               },
               "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx012-high-risk-capability",
               "id": "MCPX012",

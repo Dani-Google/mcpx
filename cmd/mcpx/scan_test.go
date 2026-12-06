@@ -170,3 +170,13 @@ func TestRunScanNothingCheckedIsAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestRunScanAcceptsVerbose(t *testing.T) {
+	for _, flagName := range []string{"-v", "--verbose"} {
+		var out, errOut bytes.Buffer
+		runScan([]string{flagName, "-h"}, &out, &errOut)
+		if strings.Contains(errOut.String(), "not defined") || !strings.Contains(errOut.String(), "-verbose") {
+			t.Errorf("%s: stderr %q", flagName, errOut.String())
+		}
+	}
+}

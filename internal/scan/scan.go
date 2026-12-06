@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -49,6 +50,10 @@ type Options struct {
 	CleanEnv bool
 	// Version is reported to servers as the client version.
 	Version string
+	// ChildStderr, if set, receives every line stdio servers write to
+	// stderr, prefixed with the server name (mcpx scan --verbose). Unset,
+	// those lines are hidden; the last few still explain a failed start.
+	ChildStderr io.Writer
 	// Progress, if set, is called as each server finishes.
 	Progress func(r ServerResult)
 }
@@ -95,6 +100,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		opts.Concurrency = 4
 	}
 
+	var childStderr io.Writer
+	if opts.ChildStderr != nil {
+		childStderr = &lockedWriter{w: opts.ChildStderr}
+	}
 	results := make([]ServerResult, len(servers))
 	sem := make(chan struct{}, opts.Concurrency)
 	var wg sync.WaitGroup
@@ -112,7 +121,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				// Cancelled while queued: don't start another server.
 				r.Error = err.Error()
 			} else {
-				inv, err := FetchWithLimits(ctx, s, opts.Timeout, opts.Version, opts.Limits)
+				inv, err := fetch(ctx, s, opts.Timeout, opts.Version, opts.Limits, childStderr)
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools
@@ -355,4 +364,16 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = d.Close()
 	}
 	return nil
+}
+
+// lockedWriter serializes writes from servers scanned in parallel.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }

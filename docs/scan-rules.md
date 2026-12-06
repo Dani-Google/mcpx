@@ -89,6 +89,13 @@ read it in full once. This is a low finding and does not fail the default gate.
 
 ## MCPX012 high-risk-capability
 
-The tool can execute code, delete data or move money. This is informational:
-the tool may be fine, but consider an mcpx policy that requires approval or
-denies it.
+The tool's name says it can execute code, delete data or move money (names
+such as `exec`, `shell`, `delete_file`, `drop_table`, `write_file`,
+`transfer`, `send_email`), or the server marks it with the
+`destructiveHint` annotation. The two cases have different messages. Some
+servers (Playwright MCP, for one) set `destructiveHint` on every tool that
+is not read-only, including `browser_hover` and `browser_resize`, so treat
+that hint as the server's claim rather than proof of a dangerous capability.
+This is informational: the tool may be fine, but consider an mcpx policy that
+requires approval or denies it. The text report folds these findings into
+one line per server; use `--verbose` to list each tool.

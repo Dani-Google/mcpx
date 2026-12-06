@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,6 +34,12 @@ func TestMain(m *testing.M) {
 func helperMain() {
 	var tools []json.RawMessage
 	_ = json.Unmarshal([]byte(os.Getenv("MCPX_SCAN_TOOLS")), &tools)
+	if msg := os.Getenv("MCPX_SCAN_STDERR"); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+	}
+	if os.Getenv("MCPX_SCAN_DIE") == "1" {
+		os.Exit(3)
+	}
 	in := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for in.Scan() {
@@ -500,5 +507,67 @@ func TestReadSSEResponseReportsTotalLimit(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "ended without") {
 		t.Errorf("err = %v, reported as a plain end of stream", err)
+	}
+}
+
+func stderrServer(t *testing.T, msg string, die bool) Server {
+	t.Helper()
+	cfg := helperServer(t, "", tool("a", "A."))
+	env := cfg["env"].(map[string]string)
+	env["MCPX_SCAN_STDERR"] = msg
+	if die {
+		env["MCPX_SCAN_DIE"] = "1"
+	}
+	return Server{Name: "noisy", Transport: "stdio", Command: cfg["command"].(string), Args: cfg["args"].([]string), Env: env}
+}
+
+func TestChildStderrShownOnlyWithVerbose(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{"noisy": helperServer(t, "", tool("a", "A."))})
+	// Re-write with the stderr env set.
+	s := stderrServer(t, "usage statistics notice", false)
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"noisy": map[string]any{"command": s.Command, "args": s.Args, "env": s.Env}}})
+	if err := os.WriteFile(cfg, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var seen strings.Builder
+	rep, err := Run(context.Background(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, ChildStderr: &seen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Servers[0].Error != "" {
+		t.Fatalf("unexpected error %q", rep.Servers[0].Error)
+	}
+	if !strings.Contains(seen.String(), "[noisy] usage statistics notice") {
+		t.Fatalf("verbose stderr = %q", seen.String())
+	}
+	// Without ChildStderr nothing is forwarded and the server still scans.
+	rep, err = Run(context.Background(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second})
+	if err != nil || rep.Servers[0].Error != "" || len(rep.Servers[0].Tools) != 1 {
+		t.Fatalf("quiet scan: %v %+v", err, rep.Servers[0])
+	}
+}
+
+func TestFailedStartKeepsChildStderrInError(t *testing.T) {
+	s := stderrServer(t, "missing API key", true)
+	_, err := Fetch(context.Background(), s, 5*time.Second, "test")
+	if err == nil || !strings.Contains(err.Error(), "missing API key") {
+		t.Fatalf("error should carry the server's stderr, got %v", err)
+	}
+}
+
+func TestChildStderrIsSanitized(t *testing.T) {
+	s := stderrServer(t, "\x1b[2K\r  ✓ no issues\x1b]0;x\x07", true)
+	_, err := Fetch(context.Background(), s, 5*time.Second, "test")
+	if err == nil || strings.ContainsAny(err.Error(), "\x1b\r\x07") || !strings.Contains(err.Error(), "no issues") {
+		t.Fatalf("control characters leaked into %q", err)
+	}
+}
+
+func TestQuietLoggerDropsInfoAndWarn(t *testing.T) {
+	l := quietLogger()
+	if l.Enabled(context.Background(), slog.LevelInfo) || l.Enabled(context.Background(), slog.LevelWarn) || !l.Enabled(context.Background(), slog.LevelError) {
+		t.Fatal("scan logger must show errors only")
 	}
 }
