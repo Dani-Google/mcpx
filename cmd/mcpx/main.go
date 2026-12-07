@@ -161,6 +161,7 @@ func main() {
 		initialListen:  cfg.Listen,
 		initialTracing: initialTracing,
 		lastApplied:    cfg.LoadStarted(),
+		authWasOn:      authOn(cfg),
 	}
 	reload := rl.apply
 
@@ -735,6 +736,11 @@ type reloader struct {
 	initialListen  string
 	initialTracing bool
 
+	// authWasOn is whether the config applied last required credentials
+	// (authOn). Guarded by mu. A reload that turns it off is logged at
+	// WARN so the change is visible.
+	authWasOn bool
+
 	// mu serializes reloads. SIGHUP and -watch reloads can overlap, and a
 	// load may be slow (spec URLs are fetched), so a config whose load
 	// started before the last applied one is dropped as stale.
@@ -769,6 +775,11 @@ func (r *reloader) apply(newCfg *config.Config) {
 		return
 	}
 	r.lastApplied = newCfg.LoadStarted()
+	authNow := authOn(newCfg)
+	if r.authWasOn && !authNow {
+		slog.Warn("config reload turned auth off; requests no longer need credentials")
+	}
+	r.authWasOn = authNow
 	if newCfg.Listen != r.initialListen {
 		slog.Warn("listen address change requires restart; ignoring",
 			"current", r.initialListen, "new", newCfg.Listen)

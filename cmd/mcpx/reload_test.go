@@ -149,6 +149,7 @@ func newTestReloader(t *testing.T, initial *config.Config) *reloader {
 		currentAudit:  al,
 		initialListen: initial.Listen,
 		lastApplied:   initial.LoadStarted(),
+		authWasOn:     authOn(initial),
 	}
 	t.Cleanup(rl.closeAudit)
 	return rl

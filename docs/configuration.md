@@ -98,6 +98,8 @@ The first word may be a command: `scan`, `version` or `help`. Any other first wo
 
 Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload rebuilds the handler chain atomically. In-flight requests finish against the old config and new ones see the new config. An invalid config is rejected and the previous config keeps running. Tracing settings are read once at startup, so changing them needs a restart.
 
+With `-watch`, a changed file is applied only after its size and modification time have stayed the same for one interval, so a reload lands one to two intervals (2 to 4 seconds by default) after the save. This keeps a file that is written in steps from being applied half done. A writer that pauses for longer than a whole interval can still be caught part way, so scripts and config tools should write a temporary file and rename it over the config (an atomic replace). A file that keeps changing more often than once per interval is not applied until it stops; send `SIGHUP` to reload it anyway. A reload that turns auth from on to off is logged at WARN (`config reload turned auth off`), whether it came from `-watch` or `SIGHUP`. With auth off, `/mcp/` and the ops endpoints take requests without credentials.
+
 ## Authentication
 
 `auth.type` is `bearer`, `api_key`, `oauth` or `none`. Requests without valid credentials are rejected before they reach any backend.

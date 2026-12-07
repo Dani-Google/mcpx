@@ -252,6 +252,8 @@ func checkFailedVersionBackoff(t *testing.T, pollInterval time.Duration) {
 	}, func(error) { reports++ })
 
 	writeFile(t, path, updatedYAML)
+	now = start.Add(-interval)
+	poll() // the first poll that sees a version waits for it to settle
 	check := func(elapsed time.Duration, wantAttempts, wantReports int) {
 		t.Helper()
 		now = start.Add(elapsed)
@@ -273,11 +275,84 @@ func checkFailedVersionBackoff(t *testing.T, pollInterval time.Duration) {
 	}
 
 	writeFile(t, path, invalidYAML)
+	now = start.Add(elapsed)
+	poll() // settle
 	check(elapsed+interval, len(delays)+2, 2)
 	loadErr = nil
 	check(elapsed+2*interval, len(delays)+3, 2)
 	check(elapsed+3*interval, len(delays)+3, 2)
 	if reloads != 1 {
 		t.Fatalf("reloads=%d, want 1", reloads)
+	}
+}
+
+// A write that pauses part way can leave a prefix on disk that is valid
+// YAML by itself, such as everything before the auth block (#193). The
+// watcher must not load a version until it has stayed the same for about
+// one interval of wall time.
+func TestWatch_WaitsForFileToSettle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, minimalYAML)
+
+	now := time.Unix(0, 0)
+	var got []*Config
+	poll := configPoller(path, time.Second, func() time.Time { return now }, Load, func(c *Config) error {
+		got = append(got, c)
+		return nil
+	}, func(err error) { t.Errorf("unexpected watcher error: %v", err) })
+
+	// First half of a two-step write: valid on its own.
+	writeFile(t, path, updatedYAML)
+	poll()
+	if len(got) != 0 {
+		t.Fatalf("loaded a version on the first poll that saw it (listen %q)", got[0].Listen)
+	}
+
+	// The write finishes before the next poll: the half version is never applied.
+	now = now.Add(time.Second)
+	writeFile(t, path, updatedYAML+"auth:\n  enabled: true\n  type: bearer\n  token: s3cret-token-value\n")
+	poll()
+	if len(got) != 0 {
+		t.Fatalf("loaded a version that was still changing (listen %q)", got[0].Listen)
+	}
+
+	// Unchanged for one interval: now it loads, once.
+	now = now.Add(time.Second)
+	poll()
+	now = now.Add(time.Second)
+	poll()
+	if len(got) != 1 {
+		t.Fatalf("reloads=%d after the file settled, want 1", len(got))
+	}
+	if got[0].Auth == nil || !got[0].Auth.Enabled {
+		t.Fatalf("applied config has auth off, want the complete file")
+	}
+}
+
+// After a slow poll the ticker can fire again at once, so two polls can run
+// milliseconds apart. Seeing the same version twice that close together is
+// not proof that the writer has finished.
+func TestWatch_SettleIsTimeNotPollCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeFile(t, path, minimalYAML)
+
+	now := time.Unix(0, 0)
+	reloads := 0
+	poll := configPoller(path, 2*time.Second, func() time.Time { return now }, Load, func(*Config) error {
+		reloads++
+		return nil
+	}, func(err error) { t.Errorf("unexpected watcher error: %v", err) })
+
+	writeFile(t, path, updatedYAML)
+	poll()
+	now = now.Add(5 * time.Millisecond) // back-to-back tick
+	poll()
+	if reloads != 0 {
+		t.Fatalf("loaded a version seen for only 5ms")
+	}
+	now = now.Add(2 * time.Second)
+	poll()
+	if reloads != 1 {
+		t.Fatalf("reloads=%d after the version stayed for an interval, want 1", reloads)
 	}
 }
