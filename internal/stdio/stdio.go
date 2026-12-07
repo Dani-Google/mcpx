@@ -165,6 +165,14 @@ type Client struct {
 	lastSpawn time.Time
 	lastErr   error
 
+	// closing and live let Close end a stdin write that is blocked with mu
+	// held, which it could otherwise never get past (see writeLocked). Close
+	// sets closing and then reads live; a spawn stores live before any write
+	// checks closing. So either Close sees the child's stdin and closes it, or
+	// the write sees closing and is not attempted.
+	closing atomic.Bool
+	live    atomic.Pointer[liveStdin]
+
 	// Cached MCP handshake: replayed to respawned children, served to
 	// late-joining clients.
 	initParams json.RawMessage
@@ -174,6 +182,9 @@ type Client struct {
 	pmu     sync.Mutex
 	pending map[uint64]pendingCall
 }
+
+// liveStdin is the current child's stdin, for Close to reach without mu.
+type liveStdin struct{ w io.Closer }
 
 // NewClient creates a client for one stdio server. The child process is
 // spawned lazily on first use.
@@ -214,10 +225,7 @@ func (c *Client) Call(ctx context.Context, body []byte) ([]byte, error) {
 		c.pmu.Unlock()
 	}()
 
-	timeout := c.cfg.RequestTimeout
-	if timeout <= 0 {
-		timeout = defaultRequestTimeout
-	}
+	timeout := c.requestTimeout()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
@@ -267,7 +275,7 @@ func (c *Client) Notify(body []byte) error {
 	if err := c.ensureStartedLocked(); err != nil {
 		return err
 	}
-	return c.writeLocked(line)
+	return c.writeLocked(line, c.requestTimeout())
 }
 
 // sendCall registers the pending reply slot and writes the request, both
@@ -287,7 +295,7 @@ func (c *Client) sendCall(req wireMsg, id uint64) (chan callResult, error) {
 	c.pmu.Lock()
 	c.pending[id] = pendingCall{gen: c.gen, ch: ch}
 	c.pmu.Unlock()
-	if err := c.writeLocked(line); err != nil {
+	if err := c.writeLocked(line, c.requestTimeout()); err != nil {
 		c.pmu.Lock()
 		delete(c.pending, id)
 		c.pmu.Unlock()
@@ -296,8 +304,60 @@ func (c *Client) sendCall(req wireMsg, id uint64) (chan callResult, error) {
 	return ch, nil
 }
 
-func (c *Client) writeLocked(line []byte) error {
-	if _, err := c.stdin.Write(append(line, '\n')); err != nil {
+func (c *Client) requestTimeout() time.Duration {
+	if c.cfg.RequestTimeout > 0 {
+		return c.cfg.RequestTimeout
+	}
+	return defaultRequestTimeout
+}
+
+// writeChunk is how much of a line is written to the child's stdin at a time,
+// so that progress can be told apart from a stall (see writeLocked).
+const writeChunk = 16 << 10
+
+// writeLocked writes one line to the child's stdin. A child that has stopped
+// reading its stdin blocks the write once the pipe is full, and mu is held
+// here, so a stalled write is bounded: the line goes out in chunks of
+// writeChunk, and if the child does not take a further chunk within stall, it
+// is killed and its stdin closed, which ends the write. Progress is counted in
+// whole chunks, so a child that drains less than writeChunk per stall is killed
+// too; one that reads slowly but keeps to that rate is left alone however long
+// the whole line takes. The kill is needed because part of the line may
+// already be in the pipe and the stream is then no longer usable; a later
+// call respawns the child. Closing stdin covers a descendant that still holds
+// the read end after the kill.
+func (c *Client) writeLocked(line []byte, stall time.Duration) error {
+	if c.closing.Load() {
+		return errors.New("stdio client closed")
+	}
+	stdin, proc := c.stdin, c.proc
+	// fired makes the kill happen once: Reset on a timer that has just fired
+	// would arm it again.
+	var fired atomic.Bool
+	watchdog := time.AfterFunc(stall, func() {
+		if !fired.CompareAndSwap(false, true) {
+			return
+		}
+		proc.killGroup()
+		_ = stdin.Close()
+	})
+	var err error
+	for buf := append(line, '\n'); len(buf) > 0 && err == nil && !fired.Load(); {
+		var n int
+		n, err = stdin.Write(buf[:min(len(buf), writeChunk)])
+		buf = buf[n:]
+		if !fired.Load() {
+			watchdog.Reset(stall)
+		}
+	}
+	if !watchdog.Stop() || fired.Load() {
+		// The watchdog fired, so the child is gone whatever Write returned.
+		// If it fired just after the last chunk went through, the child had in
+		// fact taken everything; the message is then slightly off, but the
+		// call has failed all the same.
+		err = fmt.Errorf("the server took no further %d KiB of input from its stdin within %s and was stopped", writeChunk>>10, stall)
+	}
+	if err != nil {
 		c.lastErr = err
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
 	}
@@ -305,7 +365,7 @@ func (c *Client) writeLocked(line []byte) error {
 }
 
 func (c *Client) ensureStartedLocked() error {
-	if c.closed {
+	if c.closed || c.closing.Load() {
 		return errors.New("stdio client closed")
 	}
 	if c.running {
@@ -361,6 +421,7 @@ func (c *Client) ensureStartedLocked() error {
 	c.cmd = cmd
 	c.proc = newReaper(cmd)
 	c.stdin = stdin
+	c.live.Store(&liveStdin{w: stdin})
 	c.exited = make(chan struct{})
 	c.gen++
 	c.running = true
@@ -404,7 +465,7 @@ func (c *Client) replayInitLocked() error {
 		delete(c.pending, id)
 		c.pmu.Unlock()
 	}()
-	if err := c.writeLocked(line); err != nil {
+	if err := c.writeLocked(line, initReplayTimeout); err != nil {
 		return err
 	}
 	timer := time.NewTimer(initReplayTimeout)
@@ -422,7 +483,7 @@ func (c *Client) replayInitLocked() error {
 		return errors.New("initialize replay timed out")
 	}
 	if c.initNote != nil {
-		return c.writeLocked(c.initNote)
+		return c.writeLocked(c.initNote, initReplayTimeout)
 	}
 	return nil
 }
@@ -707,8 +768,14 @@ func (c *Client) Probe(context.Context) error {
 // child runs in its own process group and the whole group is killed (while the
 // child is still unreaped, see reaper), so grandchildren do not outlive the
 // gateway. Elsewhere only the child is killed. Either way a grandchild holding
-// the child's pipes cannot stall Close.
+// the child's pipes cannot stall Close, and neither can a write that is blocked
+// on a child that stopped reading its stdin: closing stdin here, before taking
+// mu, ends that write so its holder releases mu.
 func (c *Client) Close() error {
+	c.closing.Store(true)
+	if l := c.live.Load(); l != nil {
+		_ = l.w.Close()
+	}
 	c.mu.Lock()
 	c.closed = true
 	cmd, proc, stdin, exited, running := c.cmd, c.proc, c.stdin, c.exited, c.running

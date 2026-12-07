@@ -83,12 +83,14 @@ servers:
       LOG_LEVEL: info
     inherit_env: false      # optional: child gets only PATH, HOME and env (see below)
     workdir: /data          # optional working directory
-    request_timeout: 30s    # per-request reply deadline (default 30s)
+    request_timeout: 30s    # reply deadline, and stalled-write limit (default 30s)
     policy:
       allow_tools: [read_file, list_directory]
 ```
 
 One shared child process serves all gateway clients: it is spawned lazily on first request, respawned (with backoff) if it crashes, and retired when its config entry changes or disappears. Request IDs are rewritten internally so concurrent clients never collide, and the MCP `initialize` handshake is cached - later clients get the cached result, and the handshake is replayed automatically after a respawn so existing sessions keep working. Children survive config hot-reloads that leave their entry untouched, and a graceful gateway shutdown closes their stdin (killing only those that linger).
+
+`request_timeout` is how long the gateway waits for the reply once the request has been written to the server. It also limits a stalled write: while a request is being written, the server must accept at least 16 KiB of input per `request_timeout`. If it does not, the gateway kills it and the caller gets a `502`. Killing the server also fails the other calls in flight to it, and a later request starts a fresh one. A server that reads slowly but keeps to that rate is not killed, so one call can take up to the write time plus `request_timeout`. While a write is stalled, other requests to the same server and its `/health` probe wait behind it, for at most `request_timeout`, and a client that disconnects is not noticed until the write ends.
 
 By default the child inherits the gateway's whole environment, including the gateway token and credentials meant for other servers. Set `inherit_env: false` to give it only `PATH`, `HOME`, the names in `env_allow` and its own `env`. Details in [Configuration](configuration.md#stdio-child-environment).
 

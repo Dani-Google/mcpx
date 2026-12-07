@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"reflect"
@@ -36,7 +37,11 @@ func helperMain() {
 		time.Sleep(time.Minute)
 		return
 	}
-	sc := bufio.NewScanner(os.Stdin)
+	var in io.Reader = os.Stdin
+	if every, err := time.ParseDuration(os.Getenv("MCPX_STDIO_SLOW_STDIN")); err == nil {
+		in = slowReader{os.Stdin, every}
+	}
+	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	out := json.NewEncoder(os.Stdout)
 	initCount, notifyCount := 0, 0
@@ -108,6 +113,8 @@ func helperMain() {
 			var n int
 			json.Unmarshal(msg.Params, &n)
 			reply(strings.Repeat("x", n))
+		case "test/len":
+			reply(len(msg.Params))
 		case "echo":
 			reply(json.RawMessage(msg.Params))
 		case "tools/list":
@@ -116,6 +123,17 @@ func helperMain() {
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "unknown method"}})
 		}
 	}
+}
+
+// slowReader takes at most 8 KiB per interval: slow, but never stalled.
+type slowReader struct {
+	r     io.Reader
+	every time.Duration
+}
+
+func (s slowReader) Read(p []byte) (int, error) {
+	time.Sleep(s.every)
+	return s.r.Read(p[:min(len(p), 8<<10)])
 }
 
 func helperConfig(t *testing.T) Config {
