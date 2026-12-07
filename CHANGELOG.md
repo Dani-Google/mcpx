@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `tracing.sample_ratio: .nan` (or `.NaN`) is rejected with `tracing.sample_ratio must be a number, not NaN` instead of loading. NaN compares false to both range bounds, so the range check missed it; `math.IsNaN` catches it now. (#167)
+
 ## [0.4.0] - TBD
 
 This release adds response inspection (`inspection.tool_results`), secret and

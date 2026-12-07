@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -1115,8 +1116,14 @@ func (c *Config) Validate() error {
 		if tr.Exporter != "stdout" && tr.Endpoint == "" {
 			return fmt.Errorf("tracing.endpoint is required when tracing.exporter is \"otlp\"")
 		}
-		if tr.SampleRatio != nil && (*tr.SampleRatio < 0 || *tr.SampleRatio > 1) {
-			return fmt.Errorf("tracing.sample_ratio must be between 0.0 and 1.0 (got %v)", *tr.SampleRatio)
+		if tr.SampleRatio != nil {
+			// NaN compares false to both bounds, so check it before the range.
+			if math.IsNaN(*tr.SampleRatio) {
+				return fmt.Errorf("tracing.sample_ratio must be a number, not NaN")
+			}
+			if *tr.SampleRatio < 0 || *tr.SampleRatio > 1 {
+				return fmt.Errorf("tracing.sample_ratio must be between 0.0 and 1.0 (got %v)", *tr.SampleRatio)
+			}
 		}
 	}
 

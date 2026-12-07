@@ -597,6 +597,45 @@ tracing:
 `,
 			wantErr: "tracing.sample_ratio must be between",
 		},
+		{
+			name: "sample_ratio below range",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: -0.1
+`,
+			wantErr: "tracing.sample_ratio must be between",
+		},
+		{
+			name: "sample_ratio NaN",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: .nan
+`,
+			wantErr: "tracing.sample_ratio must be a number, not NaN",
+		},
+		{
+			name: "sample_ratio NaN uppercase",
+			yaml: `
+servers:
+  - name: test
+    url: http://localhost:3001
+tracing:
+  enabled: true
+  exporter: stdout
+  sample_ratio: .NaN
+`,
+			wantErr: "tracing.sample_ratio must be a number, not NaN",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
