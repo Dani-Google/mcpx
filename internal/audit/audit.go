@@ -2,7 +2,6 @@
 package audit
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -103,13 +102,4 @@ func (l *Logger) Log(entry Entry) {
 		a = append(a, "duration_ms", entry.DurationMs)
 	}
 	l.logger.Info("mcp.request", a...)
-}
-
-func (l *Logger) LogJSON(entry Entry) {
-	if !l.enabled {
-		return
-	}
-	entry.Timestamp = time.Now().UTC()
-	data, _ := json.Marshal(entry)
-	fmt.Println(string(data))
 }

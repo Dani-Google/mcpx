@@ -820,7 +820,7 @@ var SupportedJWTAlgorithms = []string{
 // AuditConfig defines audit logging settings.
 type AuditConfig struct {
 	Enabled bool   `yaml:"enabled"`
-	Output  string `yaml:"output"` // "stdout", "file", "json"
+	Output  string `yaml:"output"` // "stdout" (default) or "file"; any other value writes to stdout
 	Path    string `yaml:"path"`   // file path when output is "file"
 }
 

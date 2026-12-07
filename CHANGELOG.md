@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the unused internal `audit.Logger.LogJSON` helper. It wrote to stdout even with `audit.output: file` and dropped JSON encoding errors. Nothing in mcpx called it, so the audit log is unchanged: every entry still goes through one writer, the one `audit.output` picks. (#177)
+
 ### Fixed
 
 - A stdio server that leaves a child process holding its stdout open no longer hangs `mcpx scan` or the gateway's shutdown and config reload on Linux and macOS. The client now reaps the server as soon as it exits instead of waiting for the pipe to close, and reads what the server already wrote until the pipe has been idle for 100ms. Before, `Close()` could block until the grandchild exited, which `--timeout` did not bound. If a grandchild keeps writing, `Close` can wait up to 5s (`stdoutExitCap`) before it cuts the reader off. On Windows this is not fixed yet, because its pipes do not support read deadlines; `Close()` can still hang there. On Linux, stdio servers now also run in their own process group, and `Close` kills the group, grandchildren included, while the server is still running or has exited but not yet been reaped. A grandchild of a server that exited on its own is also killed now (see the next entry), and one that calls `setsid` or `setpgid` escapes the group kill (it no longer blocks shutdown). Because servers are in their own group, a terminal Ctrl-C reaches mcpx (which shuts the servers down through `Close`) and not the servers directly, so they can outlive an mcpx that is killed with SIGKILL. On macOS and Windows only the server itself is killed, and lingering grandchildren are left running. (#161)

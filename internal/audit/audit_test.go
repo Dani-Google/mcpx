@@ -15,7 +15,6 @@ func TestNewDisabled(t *testing.T) {
 	}
 	// Should not panic when logging while disabled
 	l.Log(Entry{Server: "test", Method: "tools/call", Allowed: true})
-	l.LogJSON(Entry{Server: "test", Method: "tools/call", Allowed: true})
 }
 
 func TestNewFileRequiresPath(t *testing.T) {
@@ -73,9 +72,8 @@ func TestNewDefaultOutputIsStdout(t *testing.T) {
 
 func TestLogDisabledNoOp(t *testing.T) {
 	l := &Logger{enabled: false}
-	// Should not panic on either log method
+	// Should not panic
 	l.Log(Entry{Server: "s", Method: "m"})
-	l.LogJSON(Entry{Server: "s", Method: "m"})
 }
 
 func TestEntryJSONSerialization(t *testing.T) {
