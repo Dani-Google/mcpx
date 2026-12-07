@@ -23,6 +23,14 @@ func TestMain(m *testing.M) {
 		main() // parses os.Args itself; ends when the parent kills it
 		return
 	}
+	// A fake stdio MCP server for the reload tests (stdio_reload_test.go).
+	switch os.Getenv(stdioHelperEnv) {
+	case "1":
+		stdioHelperMain()
+		os.Exit(0)
+	case "exit":
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

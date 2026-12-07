@@ -266,6 +266,17 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 	return g, nil
 }
 
+// StdioProbe returns the health probe of the stdio client this gateway
+// routes name to, or nil when name is not one of its stdio servers. /health
+// must use it instead of asking the stdio manager for a client of its own:
+// the manager keeps one client per name, the one from the last Ensure.
+func (g *Gateway) StdioProbe(name string) func(context.Context) error {
+	if b, ok := g.servers[name]; ok && b.Stdio != nil {
+		return b.Stdio.Probe
+	}
+	return nil
+}
+
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) { g.mux.ServeHTTP(w, r) }
 
 // recordToolCall records a tools/call policy decision. It is a no-op for

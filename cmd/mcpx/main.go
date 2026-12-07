@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -254,6 +255,12 @@ func main() {
 	slog.Info("mcpx stopped")
 }
 
+// stdioNotServed is the /health probe of a stdio server when the gateway
+// could not be built: /mcp/ answers 503 then, and no client exists to ask.
+func stdioNotServed(context.Context) error {
+	return errors.New("gateway misconfigured: this server is not being served")
+}
+
 // buildHandler constructs the full mux (MCP routes + health + metrics +
 // servers listing) wrapped in the middleware chain derived from cfg.
 // It is called once at startup and again on every hot-reload.
@@ -263,39 +270,6 @@ func main() {
 // when the handler is retired (reload swap or shutdown).
 func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
-
-	// Build health checker with server info
-	healthServers := make([]health.ServerInfo, 0, len(cfg.Servers))
-	for _, srv := range cfg.Servers {
-		hs := health.ServerInfo{
-			Name: srv.Name,
-			URL:  srv.URL,
-		}
-		if srv.Transport == "stdio" {
-			// No URL to poke; the child process reports its own state.
-			hs.URL = "stdio:" + srv.Command
-			hs.Probe = sm.Ensure(srv.Name, stdio.FromServerConfig(srv)).Probe
-		} else if srv.Transport == "openapi" {
-			// Probe the REST API itself, with its credentials and TLS
-			// settings; a build error here also fails proxy.New below.
-			if api, err := proxy.NewOpenAPIServer(srv); err == nil {
-				hs.Probe = api.Probe
-			}
-		} else if t, err := proxy.BackendTransport(srv); err == nil && t != nil {
-			// Probe with the backend's own TLS settings; a TLS error here
-			// also fails proxy.New below, which reports it.
-			hs.Transport = t
-		}
-		if srv.Policy != nil {
-			hs.Policy = &health.PolicySummary{
-				ReadOnly:   srv.Policy.ReadOnly,
-				AllowTools: srv.Policy.AllowTools,
-				DenyTools:  srv.Policy.DenyTools,
-			}
-		}
-		healthServers = append(healthServers, hs)
-	}
-	checker := health.NewChecker(healthServers, version)
 
 	// Policy enforcement and audit logging live inside the gateway: they
 	// need the parsed MCP message (server, method, tool), which the proxy
@@ -317,6 +291,49 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	if err != nil {
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
 	}
+
+	// Build the health checker after the gateway: a stdio server is probed
+	// through the gateway's own client.
+	healthServers := make([]health.ServerInfo, 0, len(cfg.Servers))
+	for _, srv := range cfg.Servers {
+		hs := health.ServerInfo{
+			Name: srv.Name,
+			URL:  srv.URL,
+		}
+		if srv.Transport == "stdio" {
+			// No URL to poke; the child process reports its own state.
+			hs.URL = "stdio:" + srv.Command
+			// Ask the client the gateway routes to. The gateway is the only
+			// caller of the manager's Ensure: a second call here, with a
+			// config of its own, would replace the gateway's client on every
+			// build (#180).
+			hs.Probe = stdioNotServed
+			if gw != nil {
+				if probe := gw.StdioProbe(srv.Name); probe != nil {
+					hs.Probe = probe
+				}
+			}
+		} else if srv.Transport == "openapi" {
+			// Probe the REST API itself, with its credentials and TLS
+			// settings; a build error here also failed proxy.New above.
+			if api, err := proxy.NewOpenAPIServer(srv); err == nil {
+				hs.Probe = api.Probe
+			}
+		} else if t, err := proxy.BackendTransport(srv); err == nil && t != nil {
+			// Probe with the backend's own TLS settings; a TLS error here
+			// also failed proxy.New above, which reported it.
+			hs.Transport = t
+		}
+		if srv.Policy != nil {
+			hs.Policy = &health.PolicySummary{
+				ReadOnly:   srv.Policy.ReadOnly,
+				AllowTools: srv.Policy.AllowTools,
+				DenyTools:  srv.Policy.DenyTools,
+			}
+		}
+		healthServers = append(healthServers, hs)
+	}
+	checker := health.NewChecker(healthServers, version)
 
 	// Assemble middleware chain (outermost first): CORS -> Metrics -> Auth -> Global rate limit -> Body limit -> Per-tool rate limit -> Gateway.
 	var handler http.Handler

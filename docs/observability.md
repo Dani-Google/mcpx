@@ -59,6 +59,8 @@ Tracing is strictly opt-in: when disabled (the default) it is a no-op with negli
 
 `/health` probes each backend server and reports individual status, latency, and policy configuration. Returns `degraded` when some backends are down, `unhealthy` when all are down.
 
+A stdio server has no URL to probe, so `/health` reports the state of its child process: healthy while it runs, and unhealthy, with the error, when it could not be started or has exited. It becomes healthy again once a later request has restarted it. A server that has not been called yet has no process (children are started on the first request) and counts as healthy, so a wrong `command` shows up only after the first call.
+
 ```json
 {
   "status": "degraded",
