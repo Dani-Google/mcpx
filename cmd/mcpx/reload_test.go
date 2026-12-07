@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -202,5 +203,43 @@ func TestConfigReloadAppliesValidAndKeepsOldOnInvalid(t *testing.T) {
 		if got := hostStatus(r, "c.example"); got != http.StatusForbidden {
 			t.Fatalf("%s: c.example = %d, want 403", name, got)
 		}
+	}
+}
+
+// A reload must not drop settings that sit after a "---" separator. The
+// file is rejected and the previous config, auth included, keeps serving
+// (#192).
+func TestConfigReloadRejectsSecondDocument(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	const auth = "auth:\n  enabled: true\n  type: bearer\n  token: reload-secret-token\n"
+	writeConfig(t, path, "listen: 127.0.0.1:8080\n"+auth)
+
+	initial, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl := newTestReloader(t, initial)
+	if got := mcpStatus(rl.handler, nil); got != http.StatusUnauthorized {
+		t.Fatalf("before reload: status %d without a token, want 401", got)
+	}
+	withToken := map[string]string{"Authorization": "Bearer reload-secret-token"}
+	if got := mcpStatus(rl.handler, withToken); got == http.StatusUnauthorized {
+		t.Fatal("before reload: 401 with the right token")
+	}
+
+	// The same settings, but the auth block has moved below a separator.
+	writeConfig(t, path, "listen: 127.0.0.1:8080\n---\n"+auth)
+	err = rl.loadAndApply(path)
+	if err == nil {
+		t.Fatal("multi-document config was applied on reload")
+	}
+	if !strings.Contains(err.Error(), "more than one YAML document") {
+		t.Errorf("error %q does not name the problem", err)
+	}
+	if strings.Contains(err.Error(), "reload-secret-token") {
+		t.Errorf("error %q echoes the token", err)
+	}
+	if got := mcpStatus(rl.handler, nil); got != http.StatusUnauthorized {
+		t.Fatalf("after rejected reload: status %d without a token, want 401 (auth was dropped)", got)
 	}
 }

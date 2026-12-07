@@ -130,8 +130,9 @@ func TestLoadKnownKeysStillWork(t *testing.T) {
 }
 
 // Shapes that loaded before strict decoding and must keep loading: aliases
-// and merge keys under known keys, durations, a null document, a UTF-8 BOM,
-// and extra YAML documents after the first (which are not read).
+// and merge keys under known keys, durations, a null document and a UTF-8
+// BOM. (A second YAML document used to be skipped; it is an error since
+// #192, see multi_document_test.go.)
 func TestStrictDecodingKeepsValidShapes(t *testing.T) {
 	cfg := loadFromString(t, `servers:
   - &base
@@ -156,11 +157,6 @@ inspection:
 		if _, err := loadFromStringErr(doc); err != nil {
 			t.Errorf("%q: %v", doc, err)
 		}
-	}
-
-	multi := loadFromString(t, "listen: \":9091\"\n---\nnot_a_key: 1\n")
-	if multi.Listen != ":9091" {
-		t.Errorf("first document not read: listen = %q", multi.Listen)
 	}
 }
 

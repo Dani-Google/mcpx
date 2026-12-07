@@ -16,6 +16,8 @@ func FuzzLoad(f *testing.F) {
 	f.Add([]byte("servers:\n  - name: a\n    command: echo\n"))
 	f.Add([]byte("auth: {enabled: true, type: oauth}\n"))
 	f.Add([]byte("\x00\xff: [\n"))
+	f.Add([]byte("listen: :8080\n---\nauth: {enabled: true, type: none}\n"))
+	f.Add([]byte("---\nlisten: :8080\n---\n# end\n"))
 	dir := f.TempDir()
 	path := filepath.Join(dir, "mcpx.yaml")
 	f.Fuzz(func(t *testing.T, data []byte) {
