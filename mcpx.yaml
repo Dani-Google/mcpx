@@ -140,7 +140,7 @@ rate_limit:
 # Response inspection (tools/list)
 inspection:
   # Pin each tool's full schema on first sighting and react to later changes,
-  # defeating rug-pull/mutation (CVE-2025-54136), shadowing, and schema poisoning.
+  # defeating post-approval rug-pull/mutation, shadowing, and schema poisoning.
   #   off     — disabled
   #   warn    — log violations to the audit trail, pass the tool through
   #   enforce — log and drop the mutated tool from tools/list

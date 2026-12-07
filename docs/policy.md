@@ -75,7 +75,7 @@ Each client sees its own filtered `tools/list`, audit entries carry the client n
 
 ## Tool Integrity Pinning
 
-mcpx hashes the **full schema** of every tool (name, description and input schema) the first time a backend advertises it, then flags any later change. This catches **rug-pull tool mutation** ([CVE-2025-54136](https://nvd.nist.gov/vuln/detail/CVE-2025-54136)), cross-server shadowing and full-schema poisoning: attacks where a server silently rewrites a tool the client already approved.
+mcpx hashes the **full schema** of every tool (name, description and input schema) the first time a backend advertises it, then flags any later change. This catches **rug-pull tool mutation** (a server changing a tool definition after client approval), cross-server shadowing and full-schema poisoning: attacks where a server silently rewrites a tool the client already approved.
 
 ```yaml
 inspection:

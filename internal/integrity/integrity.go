@@ -4,7 +4,7 @@
 // SHA-256 hash of each tool's full schema (name, description, and input
 // schema). On subsequent responses, any tool whose schema differs from its
 // pinned baseline is reported as a violation. This deterministically detects
-// "rug-pull" tool mutation (CVE-2025-54136), cross-server shadowing, and
+// "rug-pull" tool mutation (post-approval definition changes), cross-server shadowing, and
 // full-schema poisoning — attacks where a server silently changes a tool the
 // client already approved. See https://github.com/rohitgollarahalli/mcpx ROADMAP.
 //
