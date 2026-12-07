@@ -156,6 +156,7 @@ type Client struct {
 	// mu guards process lifecycle, stdin writes, and the handshake cache.
 	mu        sync.Mutex
 	cmd       *exec.Cmd
+	proc      *reaper // reaps cmd; the only way to kill its group
 	stdin     io.WriteCloser
 	exited    chan struct{} // closed when the current process exits
 	gen       uint64        // bumped on every spawn
@@ -326,32 +327,39 @@ func (c *Client) ensureStartedLocked() error {
 		c.lastErr = err
 		return err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// The stdout and stderr pipes are owned here, not by exec: Wait does not
+	// touch them, so the readers can take what the child wrote before exiting
+	// even after the process is reaped, and a grandchild holding a write end
+	// open cannot stall the exit path.
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		c.lastErr = err
 		return err
 	}
-	// The stderr pipe is owned here, not by exec: Wait does not touch it, so
-	// the reader can take what the child wrote before exiting even after the
-	// process is reaped, and a grandchild holding the write end open cannot
-	// stall the exit path.
 	stderr, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		c.lastErr = err
 		return err
 	}
+	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrW
-	if err := cmd.Start(); err != nil {
+	setProcessGroup(cmd)
+	err = cmd.Start()
+	_ = stdoutW.Close() // the child has its own copy
+	_ = stderrW.Close()
+	if err != nil {
+		_ = stdout.Close()
 		_ = stderr.Close()
-		_ = stderrW.Close()
 		c.lastErr = err
 		return fmt.Errorf("starting %q: %w", c.cfg.Command, err)
 	}
-	_ = stderrW.Close() // the child has its own copy
 
 	c.cmd = cmd
+	c.proc = newReaper(cmd)
 	c.stdin = stdin
 	c.exited = make(chan struct{})
 	c.gen++
@@ -364,7 +372,7 @@ func (c *Client) ensureStartedLocked() error {
 		defer close(drained)
 		c.drainStderr(stderr)
 	}()
-	go c.readLoop(cmd, stdout, c.gen, c.exited, stderr, drained)
+	go c.readLoop(c.proc, stdout, c.gen, c.exited, stderr, drained)
 
 	// A respawned child has lost the handshake the clients already
 	// performed; replay it so their sessions keep working.
@@ -420,8 +428,27 @@ func (c *Client) replayInitLocked() error {
 }
 
 // readLoop delivers child responses to their waiting callers until the
-// child's stdout closes, then reaps the process and fails its stragglers.
-func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited chan struct{}, stderr *os.File, drained <-chan struct{}) {
+// child's stdout closes or, if a grandchild keeps it open, until shortly after
+// the child exits. It then reaps the process and fails its stragglers.
+func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited chan struct{}, stderr *os.File, drained <-chan struct{}) {
+	cmd := proc.cmd
+	// Reap the process as soon as it exits, independently of stdout: a
+	// grandchild that inherited the pipe would otherwise hold EOF back for as
+	// long as it lives. What the child wrote before exiting is already in the
+	// pipe, so the reader keeps going while data arrives and is only cut off
+	// once the pipe has been idle for a grace period (see exitReader).
+	stdout := &exitReader{f: stdoutFile}
+	waited := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = proc.wait(func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.closed
+		})
+		stdout.markExited()
+		close(waited)
+	}()
 	sc := bufio.NewScanner(stdout)
 	maxLine := c.cfg.MaxLineBytes
 	if maxLine <= 0 {
@@ -470,9 +497,15 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		// Kill it, otherwise Wait would block until it exits by itself.
 		tooLong = true
 		c.log().Warn("stdio backend reply over the size limit", "server", c.name, "limit", maxLine)
-		_ = cmd.Process.Kill()
+		proc.killGroup()
 	}
-	err := cmd.Wait()
+	<-waited
+	err := waitErr
+	// Closing releases the read end. Where a read deadline is unsupported
+	// (os.Pipe on Windows returns ErrNoDeadline, which arm ignores) a blocked
+	// read stays stuck until the last holder of the pipe exits, so the #161
+	// hang is NOT fixed there, and grandchildren are not killed there.
+	_ = stdoutFile.Close()
 	finishStderr(stderr, drained)
 
 	c.mu.Lock()
@@ -519,6 +552,47 @@ func (c *Client) readLoop(cmd *exec.Cmd, stdout io.Reader, gen uint64, exited ch
 		}
 	}
 	c.pmu.Unlock()
+}
+
+// stdoutExitGrace is how long the stdout pipe may sit idle, after the child
+// has exited, before the reader is cut off. stdoutExitCap is the most time the
+// reader gets after the exit even if data keeps coming.
+const (
+	stdoutExitGrace = 100 * time.Millisecond
+	stdoutExitCap   = 5 * time.Second
+)
+
+// exitReader reads the child's stdout. Once the child has exited it arms a
+// read deadline before every Read, so only time spent waiting on an idle pipe
+// counts against the grace: a slow consumer between reads cannot make an
+// already-expired deadline discard data still buffered in the pipe. A grandchild
+// that keeps writing is cut off at stdoutExitCap after the exit.
+type exitReader struct {
+	f        *os.File
+	exitedAt atomic.Int64 // unix nanos of the exit; 0 while running
+}
+
+func (r *exitReader) markExited() {
+	r.exitedAt.CompareAndSwap(0, time.Now().UnixNano())
+	r.arm() // wake a Read already blocked
+}
+
+// arm sets the read deadline to now+grace, capped at exit+cap.
+func (r *exitReader) arm() {
+	at := r.exitedAt.Load()
+	if at == 0 {
+		return
+	}
+	d := time.Now().Add(stdoutExitGrace)
+	if limit := time.Unix(0, at).Add(stdoutExitCap); d.After(limit) {
+		d = limit
+	}
+	_ = r.f.SetReadDeadline(d)
+}
+
+func (r *exitReader) Read(p []byte) (int, error) {
+	r.arm()
+	return r.f.Read(p)
 }
 
 // stderrExitGrace bounds how long the stderr reader may keep reading after
@@ -633,11 +707,15 @@ func (c *Client) Probe(context.Context) error {
 }
 
 // Close shuts the child down: closing stdin asks a well-behaved MCP server
-// to exit; one that lingers past the grace period is killed.
+// to exit; one that lingers past the grace period is killed. On Linux the
+// child runs in its own process group and the whole group is killed (while the
+// child is still unreaped, see reaper), so grandchildren do not outlive the
+// gateway. Elsewhere only the child is killed. Either way a grandchild holding
+// the child's pipes cannot stall Close.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	c.closed = true
-	cmd, stdin, exited, running := c.cmd, c.stdin, c.exited, c.running
+	cmd, proc, stdin, exited, running := c.cmd, c.proc, c.stdin, c.exited, c.running
 	c.mu.Unlock()
 	if !running || cmd == nil {
 		return nil
@@ -649,9 +727,7 @@ func (c *Client) Close() error {
 	case <-exited:
 	case <-time.After(shutdownGrace):
 		c.log().Warn("stdio backend ignored stdin close, killing", "server", c.name, "pid", cmd.Process.Pid)
-		if err := cmd.Process.Kill(); err != nil {
-			return err
-		}
+		proc.killGroup()
 		<-exited
 	}
 	return nil

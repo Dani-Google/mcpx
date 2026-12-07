@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"reflect"
 	"strings"
 
@@ -31,6 +32,10 @@ func TestMain(m *testing.M) {
 // test/initCount and test/notifyCount expose per-process handshake counters,
 // test/crash exits abruptly, test/sleep delays its reply.
 func helperMain() {
+	if os.Getenv("MCPX_STDIO_HELPER") == "1" && os.Getenv("MCPX_STDIO_GRANDCHILD") == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)
 	out := json.NewEncoder(os.Stdout)
@@ -66,6 +71,37 @@ func helperMain() {
 			json.Unmarshal(msg.Params, &ms)
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 			reply("slept")
+		case "test/spawn":
+			// Leave a grandchild that inherits stdout and outlives this
+			// process, then reply with its pid.
+			gc := exec.Command(os.Args[0])
+			gc.Env = append(os.Environ(), "MCPX_STDIO_GRANDCHILD=1")
+			gc.Stdout = os.Stdout
+			if err := gc.Start(); err != nil {
+				reply(err.Error())
+				continue
+			}
+			reply(gc.Process.Pid)
+		case "test/replyThenExit":
+			// Reply, leave a grandchild holding stdout, and exit at once.
+			gc := exec.Command(os.Args[0])
+			gc.Env = append(os.Environ(), "MCPX_STDIO_GRANDCHILD=1")
+			gc.Stdout = os.Stdout
+			_ = gc.Start()
+			reply("last words")
+			os.Exit(0)
+		case "test/deaf":
+			reply("ready")
+			time.Sleep(time.Hour) // then ignores stdin closing
+		case "test/bannerThenReplyThenExit":
+			gc := exec.Command(os.Args[0])
+			gc.Env = append(os.Environ(), "MCPX_STDIO_GRANDCHILD=1")
+			gc.Stdout = os.Stdout
+			_ = gc.Start()
+			os.Stdout.WriteString("not json\n")
+			time.Sleep(50 * time.Millisecond)
+			reply("after banner")
+			os.Exit(0)
 		case "test/hang":
 			// never replies
 		case "test/big":
@@ -480,5 +516,86 @@ func TestDrainStderrKeepsEndOfLongLine(t *testing.T) {
 	c.drainStderr(strings.NewReader(in))
 	if len(got) != 2 || !strings.HasSuffix(got[0], "EADDRINUSE") || !strings.Contains(got[0], " ... ") || got[1] != "next" {
 		t.Fatalf("got %d lines, first ends %q", len(got), got[0][max(0, len(got[0])-20):])
+	}
+}
+
+// closeWithin runs c.Close and fails the test if it does not return in d.
+func closeWithin(t *testing.T, c *Client, d time.Duration) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { _ = c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("Close still blocked after %s: a grandchild holding stdout stalled it", d)
+	}
+}
+
+// A server that exits on stdin close but leaves a grandchild holding its
+// stdout must not stall Close (issue #161).
+func TestCloseWithGrandchildHoldingStdout(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	pid := intResult(t, call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/spawn"}`))
+	t.Cleanup(func() { killPid(pid) })
+	start := time.Now()
+	closeWithin(t, c, 2*time.Second)
+	t.Logf("Close took %s", time.Since(start))
+	assertGone(t, pid) // killed with the group while the exited server was still unreaped
+}
+
+// Same, for a server that ignores the stdin close and has to be killed.
+func TestCloseKillsDeafServerWithGrandchild(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	pid := intResult(t, call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/spawn"}`))
+	t.Cleanup(func() { killPid(pid) })
+	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/deaf"}`) // the reply means it is now deaf
+	start := time.Now()
+	closeWithin(t, c, shutdownGrace+3*time.Second)
+	t.Logf("Close took %s", time.Since(start))
+	assertGone(t, pid)
+}
+
+// A grandchild that outlives the server must not stall the read loop: the
+// failure of in-flight calls and the respawn must not wait for it either.
+func TestExitedServerWithGrandchildFailsPendingCall(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	pid := intResult(t, call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/spawn"}`))
+	t.Cleanup(func() { killPid(pid) })
+	start := time.Now()
+	_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":3,"method":"test/crash"}`))
+	if err == nil {
+		t.Fatal("expected an error from the crashed server")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("pending call failed after %s, want well under the 30s request timeout", d)
+	}
+}
+
+// A reply written just before the server exits is still delivered even
+// though a grandchild keeps stdout open past the exit.
+func TestReplyBeforeExitWithGrandchildIsDelivered(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	out := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/replyThenExit"}`)
+	if got := string(out["result"]); got != `"last words"` {
+		t.Errorf("result = %s, want the reply written before exit", got)
+	}
+}
+
+// A consumer that is slower than the exit grace must still get a reply that
+// was already in the pipe when the server exited: the read deadline only
+// counts time spent waiting on an idle pipe, not time spent in the callback.
+func TestSlowReaderStillGetsReplyAfterExit(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.OnInvalidJSON = func(string) { time.Sleep(4 * stdoutExitGrace) }
+	c := NewClient("test", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	out := call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/bannerThenReplyThenExit"}`)
+	if got := string(out["result"]); got != `"after banner"` {
+		t.Errorf("result = %s, want the reply that followed the banner", got)
 	}
 }

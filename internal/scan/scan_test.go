@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -36,6 +37,17 @@ func helperMain() {
 	_ = json.Unmarshal([]byte(os.Getenv("MCPX_SCAN_TOOLS")), &tools)
 	if msg := os.Getenv("MCPX_SCAN_STDERR"); msg != "" {
 		fmt.Fprintln(os.Stderr, msg)
+	}
+	if os.Getenv("MCPX_SCAN_SLEEPER") == "1" {
+		time.Sleep(time.Minute)
+		return
+	}
+	if os.Getenv("MCPX_SCAN_GRANDCHILD") == "1" {
+		// Leave a grandchild that inherits stdout and outlives this process.
+		gc := exec.Command(os.Args[0], "-test.run=^$")
+		gc.Env = append(os.Environ(), "MCPX_SCAN_SLEEPER=1")
+		gc.Stdout = os.Stdout
+		_ = gc.Start()
 	}
 	if os.Getenv("MCPX_SCAN_DIE") == "1" {
 		os.Exit(3)

@@ -163,3 +163,29 @@ func TestBannerAfterLongEscapePadding(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A server that leaves a grandchild holding its stdout must not make the
+// scan hang when the client is closed (issue #161).
+func TestFetchStdioGrandchildHoldingStdout(t *testing.T) {
+	cfg := helperServer(t, "", tool("a", "A."))
+	env := cfg["env"].(map[string]string)
+	env["MCPX_SCAN_GRANDCHILD"] = "1"
+	s := Server{Name: "gc", Transport: "stdio", Command: cfg["command"].(string), Args: cfg["args"].([]string), Env: env}
+	type result struct {
+		inv *Inventory
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		inv, err := Fetch(context.Background(), s, 5*time.Second, "test")
+		done <- result{inv, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil || len(r.inv.Tools) != 1 {
+			t.Fatalf("inv=%+v err=%v", r.inv, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Fetch still blocked: a grandchild holding stdout stalled Close")
+	}
+}
