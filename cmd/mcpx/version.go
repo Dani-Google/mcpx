@@ -10,8 +10,28 @@ import (
 // Values set by ldflags always win. Otherwise the module version recorded by
 // `go install module@vX.Y.Z` is used, and the VCS stamp supplies commit and
 // date when present. A local build reports version "dev".
+//
+// An empty ldflags value (-X main.version=$VERSION with VERSION unset) counts
+// as not set, so it falls back the same way. One leading "v" before a digit
+// is dropped from an ldflags version ("v1.2.3" is "1.2.3"): versionString
+// adds the "v" itself, and /health and /metrics report the version without it.
 func resolveVersion(v, c, d string, bi *debug.BuildInfo) (string, string, string) {
-	if v != "dev" || bi == nil {
+	if v == "" {
+		v = "dev"
+	}
+	if c == "" {
+		c = "none"
+	}
+	if d == "" {
+		d = "unknown"
+	}
+	if v != "dev" {
+		if len(v) > 1 && v[0] == 'v' && v[1] >= '0' && v[1] <= '9' {
+			v = v[1:]
+		}
+		return v, c, d
+	}
+	if bi == nil {
 		return v, c, d
 	}
 	if mv := bi.Main.Version; mv != "" && mv != "(devel)" {

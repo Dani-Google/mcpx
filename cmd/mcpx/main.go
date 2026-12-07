@@ -100,7 +100,7 @@ func main() {
 	initialTracing := cfg.Tracing != nil && cfg.Tracing.Enabled
 
 	// Metrics collector persists across reloads so counters are not reset.
-	mc := metrics.New()
+	mc := newCollector()
 
 	// Tool-schema pin store persists across reloads so the integrity baseline
 	// (and thus rug-pull detection) survives config changes. The mode is read
@@ -726,6 +726,14 @@ func serversHandler(w http.ResponseWriter, _ *http.Request, cfg *config.Config) 
 		fmt.Fprintf(w, `{"name":%q,"url":%q}`, srv.Name, url)
 	}
 	w.Write([]byte("]}"))
+}
+
+// newCollector builds the metrics collector and tells it the build version
+// and commit, so mcpx_info on /metrics matches `mcpx version`.
+func newCollector() *metrics.Collector {
+	mc := metrics.New()
+	mc.SetBuildInfo(version, commit)
+	return mc
 }
 
 // versionString is the --version output: "mcpx v0.2.0 (commit abc1234, built

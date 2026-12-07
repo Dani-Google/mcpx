@@ -42,6 +42,10 @@ type Collector struct {
 	activeConnections atomic.Int64
 	startTime         time.Time
 	serversRegistered atomic.Int64
+
+	// infoLabels is the ready-escaped label set of mcpx_info, nil until
+	// SetBuildInfo is called.
+	infoLabels atomic.Pointer[string]
 }
 
 // bucketBounds defines latency histogram bucket boundaries in milliseconds.
@@ -224,6 +228,43 @@ func (c *Collector) SetServersRegistered(n int64) {
 	c.serversRegistered.Store(n)
 }
 
+// SetBuildInfo sets the version and commit that mcpx_info reports. The
+// gateway calls it once at startup with the values `mcpx version` prints.
+// An empty value is reported as "unknown", which is also what a collector
+// reports when this was never called.
+func (c *Collector) SetBuildInfo(version, commit string) {
+	labels := fmt.Sprintf(`version="%s",commit="%s"`, infoLabelValue(version), infoLabelValue(commit))
+	c.infoLabels.Store(&labels)
+}
+
+// infoLabelValue makes a build-time string safe as a label value in the
+// Prometheus text format. The format has three escapes (backslash, double
+// quote, line feed). ASCII control characters (U+0000-U+001F and DEL) have
+// none, so they become spaces, and a run of invalid UTF-8 bytes becomes one
+// U+FFFD. Other characters, the C1 controls and U+2028/U+2029 included, are
+// kept: they do not end a line in the text format.
+func infoLabelValue(s string) string {
+	if s == "" {
+		return "unknown"
+	}
+	var b strings.Builder
+	for _, r := range strings.ToValidUTF8(s, "\uFFFD") {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r < 0x20 || r == 0x7f:
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // Handler returns an http.HandlerFunc that serves /metrics in Prometheus format.
 func (c *Collector) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +275,11 @@ func (c *Collector) Handler() http.HandlerFunc {
 		// Gateway info
 		b.WriteString("# HELP mcpx_info Gateway metadata.\n")
 		b.WriteString("# TYPE mcpx_info gauge\n")
-		fmt.Fprintf(&b, "mcpx_info{version=\"0.1.0\"} 1\n\n")
+		info := `version="unknown",commit="unknown"`
+		if p := c.infoLabels.Load(); p != nil {
+			info = *p
+		}
+		fmt.Fprintf(&b, "mcpx_info{%s} 1\n\n", info)
 
 		// Uptime
 		b.WriteString("# HELP mcpx_uptime_seconds Gateway uptime in seconds.\n")

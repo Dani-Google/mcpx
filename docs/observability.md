@@ -7,6 +7,7 @@ mcpx exposes metrics, traces, health checks and an audit log.
 `GET /metrics` exposes request counts, latencies, tool usage, policy decisions, auth failures and rate-limit hits in the Prometheus text format. Any Prometheus-compatible system can scrape it. The endpoint does not require credentials by default, so keep it off the public network, or set `ops.require_auth: true` to put it behind the gateway auth and have Prometheus send a bearer token (see [`deploy/prometheus/prometheus.yml`](../deploy/prometheus/prometheus.yml)).
 
 ```
+mcpx_info{version="0.4.0",commit="abc1234"} 1
 mcpx_requests_total{server="filesystem",method="tools/call",status_code="2xx"} 42
 mcpx_tool_calls_total{server="filesystem",tool="read_file",decision="allow",client="ci-bot"} 38
 mcpx_request_duration_ms_bucket{server="filesystem",le="50"} 35
@@ -18,6 +19,8 @@ mcpx_cache_lookups_total{server="docs",tool="search_docs",result="hit"} 17
 mcpx_cache_entries 24
 mcpx_dlp_findings_total{server="docs",direction="result",rule="aws_access_key_id",action="redact"} 2
 ```
+
+`mcpx_info` is always `1`; its labels carry the build. `version` is the version `mcpx version` prints, without the leading `v`, the same value as `version` in `/health` and in the startup log. `commit` is the commit `mcpx version` prints, or `none` when the build has no commit recorded. A build with no version reports `version="dev"`. For such a build `mcpx version` prints only `mcpx dev`, and `/health` and the startup log carry no commit, so `/metrics` is the one place its commit shows (when the build recorded one). In both values ASCII control characters (U+0000-U+001F and DEL) become spaces, except a line feed, which is escaped. Use it to see which build each gateway runs, for example `count by (version) (mcpx_info)`.
 
 **Label cardinality.** `/metrics` is open to anyone who can reach the gateway, and tool names come from the client, so the `tool` label is bounded. `mcpx_cache_lookups_total` only sees tools with a cache rule, which the operator configures, so it needs just the cap below; the listed-tools rule applies to `mcpx_tool_calls_total`:
 
