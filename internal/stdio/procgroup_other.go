@@ -14,8 +14,8 @@ func newReaper(cmd *exec.Cmd) *reaper { return &reaper{cmd: cmd} }
 // setProcessGroup is a no-op where process groups are not available.
 func setProcessGroup(*exec.Cmd) {}
 
-// wait reaps the child; descendants are not tracked, so killOnExit is ignored.
-func (r *reaper) wait(func() bool) error { return r.cmd.Wait() }
+// wait reaps the child; descendants are not tracked and are left running.
+func (r *reaper) wait() error { return r.cmd.Wait() }
 
 // killGroup kills only the child itself and reports whether it tried to.
 func (r *reaper) killGroup() bool {

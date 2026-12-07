@@ -3,6 +3,7 @@
 package stdio
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -54,7 +55,7 @@ func TestKillGroupNeverAfterReap(t *testing.T) {
 	}
 	r := newReaper(cmd)
 	done := make(chan error, 1)
-	go func() { done <- r.wait(nil) }()
+	go func() { done <- r.wait() }()
 	if !r.killGroup() {
 		t.Fatal("killGroup did not signal an unreaped child")
 	}
@@ -64,9 +65,9 @@ func TestKillGroupNeverAfterReap(t *testing.T) {
 	}
 }
 
-// With killOnExit set, the group is killed in the window where the leader has
+// The group is killed in the window where the leader has
 // exited but is not yet reaped.
-func TestWaitKillsGroupMembersWhenAsked(t *testing.T) {
+func TestWaitKillsGroupMembers(t *testing.T) {
 	cmd := exec.Command("sh", "-c", "sleep 30 & echo $!; exit 0")
 	setProcessGroup(cmd)
 	out, _ := cmd.StdoutPipe()
@@ -76,7 +77,7 @@ func TestWaitKillsGroupMembersWhenAsked(t *testing.T) {
 	var pid int
 	fmt.Fscan(out, &pid)
 	t.Cleanup(func() { killPid(pid) })
-	if err := newReaper(cmd).wait(func() bool { return true }); err != nil {
+	if err := newReaper(cmd).wait(); err != nil {
 		t.Fatal(err)
 	}
 	assertGone(t, pid)
@@ -97,4 +98,18 @@ func TestIsZombie(t *testing.T) {
 	if !isZombie(cmd.Process.Pid) {
 		t.Error("killed, unreaped child not reported as zombie")
 	}
+}
+
+// A server that exits on its own, without Close, must not leave its
+// grandchildren behind: they are killed in the window between the exit and the
+// reaping, so a respawn does not accumulate them.
+func TestSelfExitKillsGrandchild(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	pid := intResult(t, call(t, c, `{"jsonrpc":"2.0","id":2,"method":"test/spawn"}`))
+	t.Cleanup(func() { killPid(pid) })
+	if _, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":3,"method":"test/crash"}`)); err == nil {
+		t.Fatal("expected an error from the crashed server")
+	}
+	assertGone(t, pid)
 }

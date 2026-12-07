@@ -441,11 +441,7 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	waited := make(chan struct{})
 	var waitErr error
 	go func() {
-		waitErr = proc.wait(func() bool {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			return c.closed
-		})
+		waitErr = proc.wait()
 		stdout.markExited()
 		close(waited)
 	}()

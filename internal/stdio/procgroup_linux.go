@@ -35,19 +35,26 @@ func setProcessGroup(cmd *exec.Cmd) {
 
 // wait blocks until the child has exited and then reaps it. It first waits
 // without reaping (waitid with WNOWAIT), so the child stays a zombie and its
-// group id stays reserved; if killOnExit then reports true (Close was called),
-// it kills the group's remaining members before reaping.
-func (r *reaper) wait(killOnExit func() bool) error {
+// group id stays reserved, and kills the group's remaining members in that
+// window, before reaping. Ordering matters: the zombie leader keeps its pid
+// reserved as the group id, so no unrelated group can have reused it, and mu
+// keeps Close's killGroup from interleaving with the reap. After cmd.Wait the
+// pid is free and kill(-pgid) could hit an unrelated group, so it is never
+// done after that. This covers a server that exits on its own as well as one
+// that Close stopped. Without a successful waitid (it failed) nothing proves
+// the leader is unreaped, so the kill is skipped.
+func (r *reaper) wait() error {
 	var info unix.Siginfo
+	var werr error
 	for {
-		err := unix.Waitid(unix.P_PID, r.cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
-		if !errors.Is(err, syscall.EINTR) {
+		werr = unix.Waitid(unix.P_PID, r.cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if !errors.Is(werr, syscall.EINTR) {
 			break // on any other error Wait below reports it
 		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if killOnExit != nil && killOnExit() {
+	if werr == nil {
 		r.killLocked()
 	}
 	err := r.cmd.Wait()
