@@ -216,8 +216,11 @@ func TestRulesDocCoversEveryRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	normalizedDoc := strings.ReplaceAll(string(doc), "\r\n", "\n")
+
 	for _, r := range Rules {
-		if !strings.Contains(string(doc), "\n## "+r.ID+" "+r.Name+"\n") {
+		if !strings.Contains(normalizedDoc, "\n## "+r.ID+" "+r.Name+"\n") {
 			t.Errorf("docs/scan-rules.md has no heading %q", "## "+r.ID+" "+r.Name)
 		}
 	}

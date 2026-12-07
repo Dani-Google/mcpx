@@ -21,6 +21,7 @@ No Go toolchain needed: the script downloads the release binary for your OS and 
 | `tool-changed` | high | A tool whose definition changed since your baseline (rug pull) |
 | `directive-language`, `encoded-payload`, `name-collision`, `hidden-padding` | medium | Imperative orders to the model, opaque blobs, duplicate tool names, whitespace padding that hides text |
 | `oversized-description`, `high-risk-capability` | low / info | Very long descriptions; tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint` |
+| `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
 
 ```
   utils  stdio · go run ./examples/poisoned-mcp  5 tools

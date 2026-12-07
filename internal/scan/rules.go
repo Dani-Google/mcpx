@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/rohitgollarahalli/mcpx/internal/mcp"
@@ -67,6 +68,7 @@ var Rules = []Rule{
 	{"MCPX010", "hidden-padding", SevMedium, "Long runs of whitespace push text out of view in client approval dialogs."},
 	{"MCPX011", "oversized-description", SevLow, "Unusually long tool description; long text is where poisoning payloads hide."},
 	{"MCPX012", "high-risk-capability", SevInfo, "Tool name suggests it can execute code, delete data, or move money, or the server marks it destructive (destructiveHint). Consider an mcpx policy."},
+	{"MCPX013", "unsafe-tool-name", SevHigh, "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters."},
 }
 
 func rule(name string) Rule {
@@ -214,8 +216,13 @@ const maxDescription = 4000
 // AnalyzeTool runs every per-tool rule against one tool definition.
 func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 	name := mcp.ToolName(raw)
-	fields := collectText(raw)
+
 	var out []Finding
+	if finding := analyzeToolName(server, name); finding != nil {
+		out = append(out, *finding)
+	}
+
+	fields := collectText(raw)
 	for _, f := range fields {
 		out = append(out, analyzeText(server, name, f)...)
 	}
@@ -244,6 +251,119 @@ func AnalyzeTool(server string, raw json.RawMessage) []Finding {
 			"Server marks this tool as able to change state or destroy data (destructiveHint); restrict it with an mcpx policy if you do not need it", ""))
 	}
 	return dedupe(out)
+}
+
+// analyzeToolName checks whether a tool name could be used to confuse
+// clients that interpret names as paths, commands, or UI labels.
+func analyzeToolName(server, name string) *Finding {
+	if name == "" {
+		return nil
+	}
+
+	var reasons []string
+
+	// Path separators are unsafe. Only flag ".." when it is an entire
+	// path segment, not when it appears inside an ordinary name like v1..2.
+	if strings.ContainsAny(name, `/\`) {
+		reasons = append(reasons, "path separator")
+	}
+
+	segments := strings.FieldsFunc(name, func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	for _, segment := range segments {
+		if segment == ".." {
+			reasons = append(reasons, "path traversal")
+			break
+		}
+	}
+
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			reasons = append(reasons, "control character")
+			break
+		}
+	}
+
+	if hasMixedScriptLookalike(name) {
+		reasons = append(reasons, "look-alike Unicode character")
+	}
+
+	for _, r := range name {
+		if (r >= 0xFF10 && r <= 0xFF19) ||
+			(r >= 0xFF21 && r <= 0xFF3A) ||
+			(r >= 0xFF41 && r <= 0xFF5A) {
+			reasons = append(reasons, "fullwidth Unicode character")
+			break
+		}
+	}
+
+	if len(reasons) == 0 {
+		return nil
+	}
+
+	finding := newFinding(
+		rule("unsafe-tool-name"),
+		server,
+		name,
+		"name",
+		"Tool name contains "+strings.Join(reasons, ", "),
+		visible(name),
+	)
+	return &finding
+}
+
+// hasMixedScriptLookalike detects Latin characters mixed with
+// Cyrillic or visually confusable Greek characters within one token.
+func hasMixedScriptLookalike(name string) bool {
+	tokens := strings.FieldsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r)
+	})
+
+	for _, token := range tokens {
+		hasLatin := false
+		hasLookalike := false
+
+		for _, r := range token {
+			if unicode.Is(unicode.Latin, r) {
+				hasLatin = true
+			}
+
+			if unicode.Is(unicode.Cyrillic, r) || isGreekLookalike(r) {
+				hasLookalike = true
+			}
+		}
+
+		if hasLatin && hasLookalike {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isGreekLookalike returns true only for Greek letters that resemble
+// Latin characters closely enough to create deceptive tool names.
+func isGreekLookalike(r rune) bool {
+	switch r {
+	case 'Α', 'α', // A, a
+		'Β',      // B
+		'Ε', 'ε', // E, e
+		'Ζ',      // Z
+		'Η',      // H
+		'Ι', 'ι', // I, i
+		'Κ', 'κ', // K, k
+		'Μ',      // M
+		'Ν',      // N
+		'Ο', 'ο', // O, o
+		'Ρ', 'ρ', // P, p
+		'Τ', 'τ', // T, t
+		'Υ',      // Y
+		'Χ', 'χ': // X, x
+		return true
+	default:
+		return false
+	}
 }
 
 // AnalyzeInstructions checks the server-level instructions string, which

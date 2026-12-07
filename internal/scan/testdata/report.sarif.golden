@@ -397,6 +397,31 @@
               "shortDescription": {
                 "text": "high-risk-capability"
               }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters."
+              },
+              "help": {
+                "text": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters. How to fix it: https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name",
+                "markdown": "Tool name contains path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth characters.\n\n[How to fix it](https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name)"
+              },
+              "helpUri": "https://github.com/rohitgollarahalli/mcpx/blob/main/docs/scan-rules.md#mcpx013-unsafe-tool-name",
+              "id": "MCPX013",
+              "name": "unsafe-tool-name",
+              "properties": {
+                "security-severity": "8.0",
+                "tags": [
+                  "security",
+                  "mcp"
+                ]
+              },
+              "shortDescription": {
+                "text": "unsafe-tool-name"
+              }
             }
           ],
           "semanticVersion": "0.3.0",

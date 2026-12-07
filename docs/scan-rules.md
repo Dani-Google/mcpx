@@ -18,6 +18,7 @@ scanning, each alert links here. Severity decides the exit code: `--fail-on`
 | MCPX010 | hidden-padding | medium |
 | MCPX011 | oversized-description | low |
 | MCPX012 | high-risk-capability | info |
+| MCPX013 | unsafe-tool-name | high |
 
 The first thing to check for any finding is whether you trust the server. If
 you do not, remove it from the config. The notes below cover what to do when
@@ -99,3 +100,13 @@ that hint as the server's claim rather than proof of a dangerous capability.
 This is informational: the tool may be fine, but consider an mcpx policy that
 requires approval or denies it. The text report folds these findings into
 one line per server; use `--verbose` to list each tool.
+
+## MCPX013 unsafe-tool-name
+
+The tool name contains something that could confuse clients or users:
+path traversal (`..` as a path segment), path separators, control
+characters, mixed-script Latin/Cyrillic or Latin/confusable-Greek
+look-alikes, or fullwidth letters and digits.
+
+Rename the tool to a clear, ordinary name. MCPX001 separately detects
+zero-width characters and bidirectional override characters.

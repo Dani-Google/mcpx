@@ -256,15 +256,56 @@ func TestHighRiskNameKeepsCommandWording(t *testing.T) {
 			t.Errorf("%s: message %q", n, f.Message)
 		}
 	}
+
 	// A name match wins even when the hint is also set.
 	raw := json.RawMessage(`{"name":"delete_file","annotations":{"destructiveHint":true}}`)
 	if f := rulesOf(AnalyzeTool("s", raw))["high-risk-capability"]; !strings.Contains(f.Message, "Tool name suggests") {
 		t.Errorf("message = %q", f.Message)
 	}
+
 	// Generic words that are not capabilities.
 	for _, n := range []string{"browser_hover", "browser_resize", "browser_navigate_back", "reformat", "payload", "permit"} {
 		if _, ok := rulesOf(AnalyzeTool("s", tool(n, "x")))["high-risk-capability"]; ok {
 			t.Errorf("%s wrongly flagged", n)
 		}
+	}
+}
+
+func TestAnalyzeToolUnsafeNames(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"read_file", false},
+		{"get-weather", false},
+		{"search_repositories", false},
+		{"\u30E6\u30FC\u30B6\u30FC\u041F\u043E\u0438\u0444\u043A", false},
+		{"get_\u0434\u0430\u043D\u043D\u044B\u0435", false},
+		{"v1..2", false},
+		{"read\u202Efile", false}, // MCPX001 handles invisible Unicode.
+		{"get_\u03BCs", false},    // Greek mu is not a Latin look-alike.
+		{"get\u0394t", false},     // Greek capital delta is not a Latin look-alike.
+		{"get_\u03BBmax", false},  // Greek lambda is not a Latin look-alike.
+		{"../secret", true},
+		{"../../etc/passwd", true},
+		{"read/file", true},
+		{`read\file`, true},
+		{"read\x00file", true},
+		{"p\u0430ypal", true}, // Cyrillic lowercase a mixed with Latin.
+		{"C\u0410T", true},    // Cyrillic uppercase A mixed with Latin.
+		{"n\u03BFde", true},   // Greek lowercase omicron mixed with Latin.
+		{"\uFF41dmin", true},  // Fullwidth lowercase a.
+		{"天気（東京）", false},     // Fullwidth Japanese punctuation is allowed.
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := rulesOf(AnalyzeTool("srv", tool(tc.name, "Safe description.")))
+			_, found := got["unsafe-tool-name"]
+
+			if found != tc.want {
+				t.Fatalf("unsafe-tool-name found = %v, want %v", found, tc.want)
+			}
+		})
 	}
 }

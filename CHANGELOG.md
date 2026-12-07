@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Add a high-severity `unsafe-tool-name` rule (MCPX013) to detect tool names containing path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth letters and digits.
+
 ### Changed
 
 - Removed the unused internal `audit.Logger.LogJSON` helper. It wrote to stdout even with `audit.output: file` and dropped JSON encoding errors. Nothing in mcpx called it, so the audit log is unchanged: every entry still goes through one writer, the one `audit.output` picks. (#177)
