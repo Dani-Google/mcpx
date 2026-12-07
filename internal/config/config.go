@@ -1013,8 +1013,12 @@ func (c *Config) Validate() error {
 
 	if c.Auth != nil && c.Auth.Enabled {
 		switch c.Auth.Type {
-		case "bearer", "api_key", "none", "oauth", "":
+		case "bearer", "api_key", "none", "oauth":
 			// valid
+		case "":
+			// An enabled block with no type used to run with no auth at
+			// all (#189). "none" is the explicit way to say that.
+			return fmt.Errorf("auth.type is required when auth.enabled is true (\"bearer\", \"api_key\", \"oauth\" or \"none\")")
 		default:
 			return fmt.Errorf("auth.type must be \"bearer\", \"api_key\", \"oauth\", or \"none\" (got %q)", c.Auth.Type)
 		}

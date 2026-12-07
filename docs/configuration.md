@@ -102,6 +102,10 @@ Send `SIGHUP` to force a reload at any time: `kill -HUP $(pidof mcpx)`. A reload
 
 `auth.type` is `bearer`, `api_key`, `oauth` or `none`. Requests without valid credentials are rejected before they reach any backend.
 
+`auth.type` is required whenever `auth.enabled` is `true`. A config with `enabled: true` and a missing or empty `type` is rejected at startup and on reload with `auth.type is required when auth.enabled is true ("bearer", "api_key", "oauth" or "none")`. To run without authentication on purpose, leave the `auth` block out (the local-development default) or set `type: none`. mcpx treats `type: none` as auth off: the startup log shows `auth=false` and the [DNS-rebinding warning](#host-check-dns-rebinding) still applies.
+
+mcpx logs a warning at startup and on every reload when the `auth` block has settings that are not used because auth is off. Auth is off when `enabled` is not `true`, or when `type` is `none`. The warning appears if, in that state, the block sets `token`, `clients`, `header` or an `oauth` section, or (on a block that is not enabled) a `type` other than `none`. It names the keys that are set and never their values, and the config still loads, so a block that is parked on purpose keeps working. A block with only `type: none` and nothing else gets no warning.
+
 - `bearer`: the client sends `Authorization: Bearer <token>`.
 - `api_key`: the client sends the key in a header, `X-API-Key` unless `auth.header` names another.
 - `oauth`: the client sends a JWT access token, described below.
@@ -311,7 +315,7 @@ allowed_hosts:                 # optional
 - Only the request's own `Host` is used. For an absolute-form request line (`GET http://x/ HTTP/1.1`) that is the host in the request line, as RFC 9112 requires. `X-Forwarded-Host`, `Forwarded` and similar headers are client-controlled and are ignored.
 - Behind a reverse proxy, list the name the proxy forwards: nginx with `proxy_set_header Host $host` sends the public name, so add it; with the nginx default the proxy sends `127.0.0.1:8080` (the upstream), which the loopback default already allows. If you cannot list the names, set `allowed_hosts: ["*"]` and rely on auth.
 - Reloading (`SIGHUP`, `-watch`) applies a changed list. The listen address does not change on reload, so the loopback default follows the address the process started with.
-- mcpx logs a warning at startup and on every reload when auth is off and no Host check is active (loopback with `allowed_hosts: ["*"]`, or a gateway on all interfaces with no list).
+- mcpx logs a warning at startup and on every reload when auth is off (no `auth` block, `enabled: false` or `type: none`) and no Host check is active (loopback with `allowed_hosts: ["*"]`, or a gateway on all interfaces with no list).
 
 Limits: this stops a browser that was rebound to your gateway. It does not replace auth: any local process, or anyone who can reach the port and set a `Host` header, still passes. Keep auth on for anything beyond a single-user local setup.
 

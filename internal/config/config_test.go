@@ -898,3 +898,44 @@ func TestTrustedProxies(t *testing.T) {
 		}
 	}
 }
+
+// auth.enabled without a type used to load and run with no authentication
+// (#189). It must be rejected, with an error that names auth.type.
+func TestValidateAuthTypeRequiredWhenEnabled(t *testing.T) {
+	base := "listen: \"127.0.0.1:8080\"\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n"
+	const want = `auth.type is required when auth.enabled is true ("bearer", "api_key", "oauth" or "none")`
+	bad := []struct{ name, auth string }{
+		{"enabled only", "auth:\n  enabled: true\n"},
+		{"empty type", "auth:\n  enabled: true\n  type: \"\"\n"},
+		{"null type", "auth:\n  enabled: true\n  type:\n"},
+		{"token, no type", "auth:\n  enabled: true\n  token: t\n"},
+		{"token, empty type", "auth:\n  enabled: true\n  type: \"\"\n  token: t\n"},
+		{"clients, no type", "auth:\n  enabled: true\n  clients:\n    - name: ci\n      token: t\n"},
+		{"clients, empty type", "auth:\n  enabled: true\n  type: \"\"\n  clients:\n    - name: ci\n      token: t\n"},
+		{"header, no type", "auth:\n  enabled: true\n  header: X-Key\n  token: t\n"},
+		{"oauth block, no type", "auth:\n  enabled: true\n  oauth:\n    resource: https://gw.example.com\n    jwks_uri: https://as.example.com/jwks\n"},
+	}
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadFromStringErr(base + tt.auth)
+			if err == nil {
+				t.Fatal("config loaded; want an error")
+			}
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want it to contain %q", err, want)
+			}
+		})
+	}
+
+	ok := []struct{ name, auth string }{
+		{"no auth block", ""},
+		{"type none", "auth:\n  enabled: true\n  type: none\n"},
+		{"bearer with token", "auth:\n  enabled: true\n  type: bearer\n  token: t\n"},
+		{"disabled, no type", "auth:\n  enabled: false\n"},
+		{"disabled, parked bearer block", "auth:\n  enabled: false\n  type: bearer\n  token: t\n"},
+		{"disabled, token without type", "auth:\n  token: t\n"},
+	}
+	for _, tt := range ok {
+		t.Run(tt.name, func(t *testing.T) { loadFromString(t, base+tt.auth) })
+	}
+}

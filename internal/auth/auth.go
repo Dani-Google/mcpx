@@ -10,6 +10,10 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 )
 
+// Middleware returns the gateway's authentication middleware. A disabled
+// config, or type "none", passes every request through. An enabled config
+// with any type other than bearer, api_key or oauth rejects every request
+// with 401.
 func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 	// Build the OAuth validator once (it caches JWKS keys), not per request.
 	var validator *OAuthValidator
@@ -23,7 +27,8 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 		creds = append([]config.ClientCredential{{Name: "default", Token: cfg.Token}}, creds...)
 	}
 	return func(next http.Handler) http.Handler {
-		if !cfg.Enabled {
+		// "none" is the explicit opt-out: nothing is checked or stripped.
+		if !cfg.Enabled || cfg.Type == "none" {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +54,13 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 				}
 				client = name
 			case "oauth":
+				if validator == nil {
+					// No oauth section to validate against. Config
+					// validation rejects this; fail closed if it
+					// was bypassed.
+					httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "authentication is misconfigured")
+					return
+				}
 				h := r.Header.Get("Authorization")
 				if !strings.HasPrefix(h, "Bearer ") {
 					w.Header().Set("WWW-Authenticate", challenge(validator.cfg.Resource))
@@ -62,6 +74,12 @@ func Middleware(cfg config.AuthConfig) func(http.Handler) http.Handler {
 					return
 				}
 				client = id
+			default:
+				// Fail closed. Config validation rejects an empty or
+				// unknown type, so this is only reached if it was
+				// bypassed; such a request must never reach the backend.
+				httperr.Write(w, http.StatusUnauthorized, httperr.CodeUnauthorized, "authentication is misconfigured")
+				return
 			}
 			if client != "" {
 				r = r.WithContext(WithClient(r.Context(), client))

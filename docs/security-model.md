@@ -88,7 +88,7 @@ It also runs only on `tools/call` arguments and their replies, and on stream rep
 
 ## Hardening checklist
 
-- Set `auth.enabled: true` (prefer `oauth` with audience validation in production).
+- Set `auth.enabled: true` together with an `auth.type` of `bearer`, `api_key` or `oauth` (prefer `oauth` with audience validation in production). Both keys are needed: `enabled: true` without a `type` is rejected at startup, and a block that sets a `type` or credentials but leaves auth off (no `enabled: true`, or `type: none`) is ignored with a warning ([details](configuration.md#authentication)).
 - Use `policy.allow_tools` (allow-list) rather than only deny-lists.
 - Enable `inspection.tool_integrity: enforce` and `inspection.filter_tools_list: true`.
 - Consider `inspection.dlp` (`arguments: block`, `results: redact`) when tools can reach credentials.
@@ -96,4 +96,4 @@ It also runs only on `tools/call` arguments and their replies, and on stream rep
 - Put expensive/destructive tools behind tighter per-tool rate limits.
 - Terminate TLS in front of mcpx; never accept bearer tokens over plaintext.
 - `/health`, `/servers` and `/metrics` need no credentials by default. Keep them off the public network, or set `ops.require_auth: true` to put them behind the gateway auth ([details](configuration.md#protecting-health-servers-and-metrics)).
-- Set `cors.enabled: true` with `cors.allowed_origins` to your own origins (or to an empty list if no browser should reach the gateway). A request with any other `Origin` then gets `403`, which blocks cross-origin pages, including most DNS-rebinding requests ([details](configuration.md#origin-check-dns-rebinding)). The default allows any origin and does no Origin check. A rebound page can omit `Origin` on a GET, so mcpx also checks `Host`: on a loopback listen address only `localhost`, `127.0.0.1` and `[::1]` are answered unless you set `allowed_hosts` ([details](configuration.md#host-check-dns-rebinding)). Set `allowed_hosts` on a gateway that listens on all interfaces. mcpx warns at startup and on reload when auth is off and no Host check is active.
+- Set `cors.enabled: true` with `cors.allowed_origins` to your own origins (or to an empty list if no browser should reach the gateway). A request with any other `Origin` then gets `403`, which blocks cross-origin pages, including most DNS-rebinding requests ([details](configuration.md#origin-check-dns-rebinding)). The default allows any origin and does no Origin check. A rebound page can omit `Origin` on a GET, so mcpx also checks `Host`: on a loopback listen address only `localhost`, `127.0.0.1` and `[::1]` are answered unless you set `allowed_hosts` ([details](configuration.md#host-check-dns-rebinding)). Set `allowed_hosts` on a gateway that listens on all interfaces. mcpx warns at startup and on reload when auth is off (no `auth` block, `enabled: false` or `type: none`) and no Host check is active.

@@ -18,7 +18,7 @@ import (
 )
 
 func TestRebindingWarning(t *testing.T) {
-	authOn := &config.AuthConfig{Enabled: true}
+	authOn := &config.AuthConfig{Enabled: true, Type: "bearer", Token: "t"}
 	tests := []struct {
 		name string
 		cfg  config.Config
