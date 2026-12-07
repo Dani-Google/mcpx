@@ -285,9 +285,13 @@ func (s *Store) Lead(ctx context.Context, key string) (lead bool, shared *Entry)
 	}
 }
 
-// waiters reports how many followers are blocked on key. Used by tests to
-// synchronize on the single-flight state without sleeping.
-func (s *Store) waiters(key string) int {
+// Waiters reports how many followers are blocked on key. Used only by tests,
+// to synchronize on the single-flight state without sleeping. A nil store
+// has none.
+func (s *Store) Waiters(key string) int {
+	if s == nil {
+		return 0
+	}
 	s.flightMu.Lock()
 	defer s.flightMu.Unlock()
 	if c, ok := s.flight[key]; ok {

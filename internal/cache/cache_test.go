@@ -184,12 +184,12 @@ func waitForWaiters(t *testing.T, s *Store, key string, n int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if s.waiters(key) >= n {
+		if s.Waiters(key) >= n {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %d followers on %q (have %d)", n, key, s.waiters(key))
+	t.Fatalf("timed out waiting for %d followers on %q (have %d)", n, key, s.Waiters(key))
 }
 
 func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
@@ -423,5 +423,14 @@ func TestKey_LargeIntegersDoNotAlias(t *testing.T) {
 	b := Key("s", "t", "c", map[string]any{"n": json.Number("9007199254740993")})
 	if a == b {
 		t.Error("different large integers must not share a cache key (#69)")
+	}
+}
+
+// Like the other exported methods, Waiters works on a nil store: the gateway
+// runs with one when no cache is configured.
+func TestStore_WaitersOnNilStore(t *testing.T) {
+	var s *Store
+	if n := s.Waiters("k"); n != 0 {
+		t.Fatalf("Waiters on a nil store = %d, want 0", n)
 	}
 }

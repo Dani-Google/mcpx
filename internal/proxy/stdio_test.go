@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/audit"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
@@ -62,6 +63,12 @@ func stdioHelperMain() {
 			// Simulates a rug-pull: later tools/list replies change read_file.
 			mutated = true
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+		case "test/sleep":
+			// Replies after params milliseconds (a slow tool).
+			var ms int
+			json.Unmarshal(msg.Params, &ms)
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"slept": ms}})
 		case "test/big":
 			var n int
 			json.Unmarshal(msg.Params, &n)

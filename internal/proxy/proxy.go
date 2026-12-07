@@ -408,6 +408,10 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		g.recordToolCall(sn, entry.Tool, "allow", client)
 	}
+	// The request is admitted. Before anything waits (a cache follower waits
+	// for its leader, the backend call waits for the reply), make sure the
+	// reply can still be written when it comes.
+	g.extendWriteDeadline(w, r, b, mreq)
 	// Response cache. Consulted after policy (so a denied call is never
 	// answered from a warm entry) but before the circuit breaker: a hit costs
 	// the backend nothing, so it is worth serving even while the circuit is
@@ -424,6 +428,12 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	if cop != nil {
 		entry.Cache = "miss"
+		if !cop.lead {
+			// This request waited for another one's reply to the same call,
+			// got none, and now calls the backend itself. Its time budget
+			// starts here.
+			g.restartWriteDeadline(w, r, b, mreq, start)
+		}
 		if cop.lead {
 			// Release exactly once, whatever happens below: a follower blocked
 			// on this key must never be stranded by an early return or panic.
