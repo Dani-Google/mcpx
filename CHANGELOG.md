@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Removed the unused internal `audit.Logger.LogJSON` helper. It wrote to stdout even with `audit.output: file` and dropped JSON encoding errors. Nothing in mcpx called it, so the audit log is unchanged: every entry still goes through one writer, the one `audit.output` picks. (#177)
+- The release workflows (`release.yml`, `release-check.yml`) now check out with `persist-credentials: false`, like the other workflows, so the job's `GITHUB_TOKEN` is no longer left in `.git/config` for later steps to read. Nothing in the release needs git credentials: GoReleaser publishes through the API.
 
 ### Fixed
 
