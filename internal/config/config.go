@@ -1114,11 +1114,29 @@ func (c *Config) Validate() error {
 	}
 
 	if c.RateLimit != nil && c.RateLimit.Enabled {
+		// NaN and infinity are checked first: NaN fails no <= comparison,
+		// so it would slip past the positive check below, and infinity is
+		// no limit at all for someone who turned the limiter on.
+		if math.IsNaN(c.RateLimit.RPS) || math.IsInf(c.RateLimit.RPS, 0) {
+			return fmt.Errorf("rate_limit.rps must be a finite positive number (got %v); NaN and infinity are not a limit", c.RateLimit.RPS)
+		}
 		if c.RateLimit.RPS <= 0 {
 			return fmt.Errorf("rate_limit.rps must be positive (got %.1f)", c.RateLimit.RPS)
 		}
 		if c.RateLimit.Burst <= 0 {
 			return fmt.Errorf("rate_limit.burst must be positive (got %d)", c.RateLimit.Burst)
+		}
+		// tool_rps and tool_burst fall back to the global rps and burst when
+		// unset (or 0), so only impossible values fail: a negative or
+		// non-finite tool_rps, or a negative tool_burst.
+		if math.IsNaN(c.RateLimit.ToolRPS) || math.IsInf(c.RateLimit.ToolRPS, 0) {
+			return fmt.Errorf("rate_limit.tool_rps must be a finite number when set (got %v); NaN and infinity are not a limit", c.RateLimit.ToolRPS)
+		}
+		if c.RateLimit.ToolRPS < 0 {
+			return fmt.Errorf("rate_limit.tool_rps must not be negative (got %v); leave it unset (or 0) to use rate_limit.rps", c.RateLimit.ToolRPS)
+		}
+		if c.RateLimit.ToolBurst < 0 {
+			return fmt.Errorf("rate_limit.tool_burst must not be negative (got %d); leave it unset (or 0) to use rate_limit.burst", c.RateLimit.ToolBurst)
 		}
 	}
 

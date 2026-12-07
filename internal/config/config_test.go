@@ -691,6 +691,68 @@ rate_limit:
 	}
 }
 
+// A rate_limit.rps of NaN or infinity passes no <= comparison, so it used to
+// slip past validation; a negative tool_rps or tool_burst used to silently fall
+// back to the global value. Both now fail the load, with the key named.
+func TestValidateRateLimitNonFiniteAndNegativeToolValues(t *testing.T) {
+	base := `
+servers:
+  - name: test
+    url: http://localhost:3001
+rate_limit:
+  enabled: true
+  rps: 100
+  burst: 20
+  per_tool: true
+`
+	cases := []struct {
+		name    string
+		rate    string
+		wantErr string
+	}{
+		{"global rps NaN", "  rps: .nan\n", "rate_limit.rps"},
+		{"global rps infinity", "  rps: .inf\n", "rate_limit.rps"},
+		{"global rps negative infinity", "  rps: -.inf\n", "rate_limit.rps"},
+		{"tool_rps NaN", "  tool_rps: .nan\n", "rate_limit.tool_rps"},
+		{"tool_rps NaN case", "  tool_rps: .NaN\n", "rate_limit.tool_rps"},
+		{"tool_rps infinity", "  tool_rps: .inf\n", "rate_limit.tool_rps"},
+		{"tool_rps negative infinity", "  tool_rps: -.inf\n", "rate_limit.tool_rps"},
+		{"tool_rps negative", "  tool_rps: -1\n", "rate_limit.tool_rps"},
+		{"tool_burst negative", "  tool_burst: -5\n", "rate_limit.tool_burst"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The case's rate line replaces the default rps line when it
+			// sets rps itself; otherwise it is added to the base.
+			var yaml string
+			if strings.HasPrefix(tc.rate, "  rps:") {
+				yaml = strings.Replace(base, "  rps: 100\n", tc.rate, 1)
+			} else {
+				yaml = base + tc.rate
+			}
+			_, err := loadFromStringErr(yaml)
+			if err == nil {
+				t.Fatalf("expected error naming %q, got nil", tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("error = %q, want it to name %q", err.Error(), tc.wantErr)
+			}
+		})
+	}
+
+	// 0 (or unset) tool_rps and tool_burst stay valid: they mean "use the
+	// global rps and burst".
+	fallback := base + "  tool_rps: 0\n  tool_burst: 0\n"
+	if _, err := loadFromStringErr(fallback); err != nil {
+		t.Errorf("tool_rps and tool_burst of 0 should fall back to the global values, got %v", err)
+	}
+	valid := base + "  tool_rps: 10\n  tool_burst: 5\n"
+	cfg := loadFromString(t, valid)
+	if cfg.RateLimit.ToolRPS != 10 || cfg.RateLimit.ToolBurst != 5 {
+		t.Errorf("expected tool_rps 10 and tool_burst 5, got %v and %d", cfg.RateLimit.ToolRPS, cfg.RateLimit.ToolBurst)
+	}
+}
+
 func TestCORSConfig(t *testing.T) {
 	yaml := `
 servers:
