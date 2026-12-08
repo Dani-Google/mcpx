@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
@@ -61,13 +62,30 @@ type cacheOp struct {
 	key string
 	ttl time.Duration
 	// lead is true when this request owns the in-flight backend fetch for key
-	// and must Release it (single-flight). Followers wait for the leader and
+	// and must release it (single-flight). Followers wait for the leader and
 	// either reuse its entry or, if it produced nothing cacheable, call the
 	// backend themselves without caching.
 	lead bool
-	// stored is the entry handed to single-flight waiters on Release; nil
-	// means "nothing cacheable came back, go fetch it yourself".
-	stored *cache.Entry
+	// released makes the leader's release happen once: as soon as the outcome
+	// is known, and again from handleMCP's defer for every other way out.
+	released sync.Once
+}
+
+// releaseFlight ends the leader's in-flight fetch and hands e to the requests
+// waiting on it; nil means "nothing cacheable came back, fetch it yourself".
+// Only the first call for an op does anything, and it is a no-op for a
+// request that is not a leader.
+//
+// The leader calls it the moment the outcome is known and before it writes
+// the reply to its own client: with the stored entry once the whole reply is
+// in memory, with nil once the reply is known not to be cacheable. A write to
+// a client that reads slowly, or not at all, can take as long as that client
+// likes, and the requests waiting must not wait for it too (#224).
+func (g *Gateway) releaseFlight(op *cacheOp, e *cache.Entry) {
+	if op == nil || !op.lead {
+		return
+	}
+	op.released.Do(func() { g.cache.Release(op.key, e) })
 }
 
 // beginCache decides whether a request may be served from (or stored in) the
@@ -159,6 +177,12 @@ func (g *Gateway) storeCacheable(op *cacheOp, status int, contentType string, bo
 type captureWriter struct {
 	http.ResponseWriter
 	max int
+	// onGiveUp is called once, when buffering is abandoned and before the
+	// reply's status line or any of its body is written to the client: from
+	// then on nothing will be cached.
+	// The proxy can call Flush from its flush timer's goroutine, so it may run
+	// there; the proxy never calls Write and Flush at the same time.
+	onGiveUp func()
 
 	status      int
 	wroteHeader bool // the handler has declared a status
@@ -167,12 +191,19 @@ type captureWriter struct {
 	buf         bytes.Buffer
 }
 
-func newCaptureWriter(w http.ResponseWriter, max int) *captureWriter {
-	return &captureWriter{ResponseWriter: w, max: max, status: http.StatusOK}
+func newCaptureWriter(w http.ResponseWriter, max int, onGiveUp func()) *captureWriter {
+	return &captureWriter{ResponseWriter: w, max: max, status: http.StatusOK, onGiveUp: onGiveUp}
 }
 
 func (c *captureWriter) WriteHeader(code int) {
 	if c.wroteHeader {
+		return
+	}
+	// An informational response (103 Early Hints) comes before the reply
+	// and is not its status: pass it on and keep waiting for the real one.
+	// statusWriter draws the same line.
+	if code >= 100 && code <= 199 && code != http.StatusSwitchingProtocols {
+		c.ResponseWriter.WriteHeader(code)
 		return
 	}
 	c.wroteHeader = true
@@ -219,6 +250,10 @@ func (c *captureWriter) stopBuffering() {
 		return
 	}
 	c.passthrough = true
+	// First, before the status line: nothing below may hold this up.
+	if c.onGiveUp != nil {
+		c.onGiveUp()
+	}
 	c.sendHeader()
 	if c.buf.Len() > 0 {
 		c.ResponseWriter.Write(c.buf.Bytes())

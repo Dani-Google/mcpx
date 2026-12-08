@@ -18,8 +18,9 @@ import (
 )
 
 // stalledClient sends a POST on a raw TCP connection with a tiny receive
-// buffer and never reads the reply: a client that has stopped reading.
-func stalledClient(t *testing.T, url, body string) {
+// buffer and never reads the reply: a client that has stopped reading. The
+// connection is returned for a test that wants to close it or read it later.
+func stalledClient(t *testing.T, url, body string) net.Conn {
 	t.Helper()
 	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
 		return c.Control(func(fd uintptr) {
@@ -33,6 +34,7 @@ func stalledClient(t *testing.T, url, body string) {
 	}
 	fmt.Fprintf(conn, "POST /mcp/h HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %d\r\n\r\n%s", host, len(body), body)
 	t.Cleanup(func() { conn.Close() })
+	return conn
 }
 
 // The request that probes a half-open circuit must be judged by the backend,

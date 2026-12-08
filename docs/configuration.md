@@ -413,11 +413,12 @@ Every response carries `X-Mcpx-Cache: hit|miss`, and hits also carry an `Age` he
 - **Failures.** JSON-RPC errors, MCP results with `isError: true`, and non-`200` responses are skipped - a transient blip must not be pinned for the whole TTL.
 - **Streams.** An SSE or event-stream response passes straight through to the client, unbuffered.
 - **Oversized bodies.** Responses past `max_body_bytes` are streamed through, so one huge result cannot evict the whole cache.
+- **Replies passed on while they are still arriving.** A reply sent without a `Content-Length`, or one whose body is still arriving about 100ms after its first part, is forwarded to the client as it comes in and is not stored.
 - **Tools you didn't name.** No wildcards, no heuristics about which tools "look" read-only.
 
 Entries are keyed by **server + tool + client identity + canonical arguments**, so two clients with different per-client policies never share one, and argument key order doesn't split entries. Cached bodies are re-pointed at the current request's JSON-RPC `id` before being served, so a client always sees a reply to the request it actually sent.
 
-Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. A waiter whose client disconnects stops waiting instead of outliving its request.
+Concurrent identical misses are collapsed by **single-flight**: the first caller fetches, the rest wait and share its result rather than stampeding the backend. They get the result as soon as the gateway has it whole from the backend, before it is written to the first caller, so a first caller that reads its reply slowly does not hold up the others. If the reply turns out to be one that is never cached (any case in the list above, such as a stream, a non-`200` status, a body past `max_body_bytes`, or a reply with no `Content-Length` or one that is slow to arrive), nothing is shared: the waiters stop waiting as soon as that is known and each call the backend themselves. A waiter whose client disconnects stops waiting instead of outliving its request.
 
 Because a hit costs the backend nothing, the cache sits *in front of* the circuit breaker: cached tools keep answering while a backend is down.
 

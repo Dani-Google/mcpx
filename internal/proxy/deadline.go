@@ -79,10 +79,9 @@ func (g *Gateway) replyBudget(b *Backend, mreq *mcp.Request) time.Duration {
 // has. For an http or sse backend that covers the backend's part of the
 // wait: a reply is only shared when the leader read it whole, which
 // request_timeout bounds (replyWatch), and the follower arrived after the
-// leader had started. It does not cover a leader that is then slow to hand
-// the reply over: the flight is released only after the leader has written
-// the reply to its own client, so a leader whose client reads slowly keeps
-// its followers waiting for that too.
+// leader had started. The leader hands the reply over before it writes it to
+// its own client (releaseFlight), so a leader whose client reads slowly does
+// not add to the follower's wait (#224).
 func (g *Gateway) extendWriteDeadline(w http.ResponseWriter, r *http.Request, b *Backend, mreq *mcp.Request) {
 	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
 	if srv == nil || srv.WriteTimeout <= 0 {

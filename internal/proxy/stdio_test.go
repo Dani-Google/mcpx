@@ -74,6 +74,23 @@ func stdioHelperMain() {
 			json.Unmarshal(msg.Params, &n)
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": strings.Repeat("x", n)})
 		case "tools/call":
+			// arguments.wait_file holds the reply until that file exists; the
+			// same name with ".held" added is created first, to say so.
+			var p struct {
+				Arguments struct {
+					WaitFile string `json:"wait_file"`
+				} `json:"arguments"`
+			}
+			json.Unmarshal(msg.Params, &p)
+			if p.Arguments.WaitFile != "" {
+				os.WriteFile(p.Arguments.WaitFile+".held", nil, 0o600)
+			}
+			for p.Arguments.WaitFile != "" {
+				if _, err := os.Stat(p.Arguments.WaitFile); err == nil {
+					break
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
 			out.Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"called": json.RawMessage(msg.Params)}})
 		default:
 			if msg.ID != nil {
