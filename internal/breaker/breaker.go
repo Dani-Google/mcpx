@@ -120,6 +120,34 @@ func (b *Breaker) RecordFailure() (tripped bool) {
 	return false
 }
 
+// RecordLateSuccess is RecordSuccess for a success that is reported some time
+// after the request was let through, such as a reply whose body has only now
+// been read to its end. It resets the failure count of a closed breaker and
+// does nothing else: a breaker that has opened or gone half-open since then
+// is not closed by news that old.
+func (b *Breaker) RecordLateSuccess() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state == StateClosed {
+		b.failures = 0
+	}
+}
+
+// Trip opens the breaker at once and restarts the cooldown, whatever the
+// failure count. It is for a half-open probe that was already recorded as a
+// success and then failed after all. It reports whether the breaker was not
+// open before.
+func (b *Breaker) Trip() (tripped bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tripped = b.state != StateOpen
+	b.state = StateOpen
+	b.openedAt = b.now()
+	b.probes = 0
+	b.failures = 0
+	return tripped
+}
+
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()

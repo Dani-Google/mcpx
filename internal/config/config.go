@@ -342,7 +342,7 @@ type ServerConfig struct {
 	InheritEnv     *bool    `yaml:"inherit_env"`     // stdio only
 	EnvAllow       []string `yaml:"env_allow"`       // stdio only: variable names to copy from the gateway when inherit_env is false
 	WorkDir        string   `yaml:"workdir"`         // stdio only: working directory for the child
-	RequestTimeout Duration `yaml:"request_timeout"` // stdio/openapi: per-request deadline (default 30s)
+	RequestTimeout Duration `yaml:"request_timeout"` // how long to wait for the backend's reply to one request (default 30s); see docs/transports.md#timeouts
 	Policy         *Policy  `yaml:"policy"`
 	// Cache names the tools on this server whose responses may be cached.
 	// Ignored unless the top-level cache section is enabled.

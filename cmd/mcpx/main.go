@@ -167,12 +167,17 @@ func main() {
 	reload := rl.apply
 
 	// Build HTTP server against the reloadable wrapper.
+	// Every request's context comes from requestsCtx, so a shutdown can end
+	// the requests that are still open (see shutdownServer).
+	requestsCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
 		Addr:         cfg.Listen,
 		Handler:      reloadable,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 60 * time.Second,
 		IdleTimeout:  120 * time.Second,
+		BaseContext:  func(net.Listener) context.Context { return requestsCtx },
 	}
 
 	// Signals: SIGINT/SIGTERM = shutdown, SIGHUP = reload.
@@ -236,10 +241,10 @@ func main() {
 	slog.Info("shutting down gracefully...")
 	stopWatch()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownLimit)
 	defer cancel()
 
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := shutdownServer(ctx, srv, cancelRequests, shutdownGrace); err != nil {
 		slog.Error("shutdown error", "error", err)
 	}
 
@@ -253,6 +258,32 @@ func main() {
 	rl.closeAudit()
 
 	slog.Info("mcpx stopped")
+}
+
+const (
+	// shutdownLimit is how long the HTTP server gets to shut down gracefully.
+	// Closing stdio servers, flushing traces and closing the audit log come
+	// after it and can add a few seconds.
+	shutdownLimit = 10 * time.Second
+	// shutdownGrace is how long open requests get to finish by themselves
+	// once a shutdown has begun. It is close to the limit on purpose: a
+	// request that would have finished inside the limit still gets its
+	// answer, and the last second is for answering the ones that are ended.
+	shutdownGrace = 9 * time.Second
+)
+
+// shutdownServer stops srv gracefully: it stops accepting connections and
+// waits for the open requests to finish, until ctx is done. A request can
+// take longer than that by design: a call waits up to request_timeout (30s
+// by default) for its backend, and an event stream has no end. So after
+// grace, cancelRequests cancels the context of every request that is still
+// open. A call that is waiting for a backend then fails with a 502 and a
+// stream is closed, which lets the server finish inside its limit instead of
+// running into it and dropping those connections without an answer (#182).
+func shutdownServer(ctx context.Context, srv *http.Server, cancelRequests context.CancelFunc, grace time.Duration) error {
+	t := time.AfterFunc(grace, cancelRequests)
+	defer t.Stop()
+	return srv.Shutdown(ctx)
 }
 
 // stdioNotServed is the /health probe of a stdio server when the gateway

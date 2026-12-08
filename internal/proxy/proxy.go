@@ -90,6 +90,10 @@ type reqInfo struct {
 	// writes the one audit entry for the request.
 	blockReason string
 
+	// reply applies request_timeout to an http or sse backend's reply, nil
+	// for openapi (see replyWatch).
+	reply *replyWatch
+
 	// tool is the tools/call tool name. findings and resultNote are set by
 	// tool result inspection for the audit entry: the rule ids found, and a
 	// reason for a reply that was flagged or could not be inspected but was
@@ -185,11 +189,23 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				}
 			}
 			// The stdlib flushes text/event-stream bodies immediately; the
-			// interval covers other streaming content types (e.g. ndjson).
+			// interval keeps a reply of another type that arrives in parts
+			// moving to the client. Such a reply is not a stream to the
+			// gateway: it has to arrive whole within request_timeout (see
+			// replyWatch). MCP's Streamable HTTP streams only as
+			// text/event-stream.
 			p.FlushInterval = 100 * time.Millisecond
 			serverName := sc.Name
 			p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-				g.recordBackendFailure(serverName)
+				nr := noReply(r.Context(), err)
+				// A body that ran out of time was counted when it happened.
+				if nr == nil || !nr.body {
+					g.recordBackendFailure(serverName)
+				}
+				if nr != nil {
+					writeNoReply(w, r, nr)
+					return
+				}
 				httperr.Write(w, http.StatusBadGateway, httperr.CodeUpstreamError, "upstream error: "+err.Error())
 			}
 			// Wrap the director unconditionally so trace context is injected
@@ -314,6 +330,36 @@ func (g *Gateway) recordBackendFailure(server string) {
 		}
 	}
 	g.setBreakerMetric(server, br)
+}
+
+// bodyFailed counts a reply whose body ran out of time or grew past a size
+// limit as a backend failure, once per request: not again when the reply's
+// 5xx status or an earlier body failure was already counted. For the probe
+// of a half-open circuit, which was recorded as a success when its first
+// byte arrived, it opens the circuit again directly; as one failure of a
+// freshly closed circuit it would let failure_threshold more requests through
+// to a backend that has just failed its probe.
+func (g *Gateway) bodyFailed(info *reqInfo) {
+	probe := false
+	if w := info.reply; w != nil {
+		if w.counted {
+			return
+		}
+		w.counted = true
+		probe = w.probe
+	}
+	br := g.breakers.Get(info.server)
+	if br == nil || !probe {
+		g.recordBackendFailure(info.server)
+		return
+	}
+	if br.Trip() {
+		slog.Warn("circuit breaker opened", "server", info.server)
+		if g.metrics != nil {
+			g.metrics.RecordBreakerTrip()
+		}
+	}
+	g.setBreakerMetric(info.server, br)
 }
 
 func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
@@ -481,6 +527,14 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 	ctx, proxySpan := tracing.Tracer().Start(r.Context(), "mcpx.proxy",
 		trace.WithAttributes(attribute.String("mcpx.transport", b.Config.Transport)))
 	r = r.WithContext(ctx)
+	// An http or sse backend gets request_timeout to answer (#182). The
+	// OpenAPI server behind the same proxy applies request_timeout itself, to
+	// its call to the REST API.
+	if b.Config.Transport != "openapi" {
+		wctx, stop := awaitReply(r.Context(), info, requestTimeout(b.Config), func() { g.bodyFailed(info) })
+		defer stop()
+		r = r.WithContext(wctx)
+	}
 	// Clients that accept SSE may receive a long-lived stream, which must
 	// outlive the server's global WriteTimeout.
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
@@ -917,6 +971,13 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 // All other responses pass through untouched.
 func (g *Gateway) modifyResponse(resp *http.Response) error {
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
+	// The headers are here. An event stream is free of request_timeout from
+	// now on; for any other reply the rest of the time applies to its body.
+	if info != nil && info.reply != nil {
+		if err := info.reply.started(resp); err != nil {
+			return err
+		}
+	}
 	inspecting := g.inspect && info != nil && info.method == mcp.MethodToolsList
 	// A reply over a size limit is refused before the breaker is fed, so it
 	// counts as a failure (the 502 it becomes is >= 500).
@@ -925,12 +986,50 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		limitErr = g.limitResponse(resp, info)
 	}
 	// Feed the circuit breaker: a 5xx counts as a backend failure, anything
-	// else proves the backend alive.
+	// else proves the backend alive. For a plain reply from an http or sse
+	// backend that proof waits until the body has been read to its end: a
+	// body that stalls past request_timeout or grows past a size limit is a
+	// failure, and a success counted here first would wipe the failures
+	// before it, so a backend that always stalls after its headers would
+	// never open the circuit. A body that ends early for another reason (the
+	// backend reset the connection, the client left) counts as neither: a
+	// client that gives up on a stalled reply looks the same as one that
+	// abandons a good one, and counting it as a success would let impatient
+	// clients keep a dead backend's circuit closed. The late success only
+	// resets the failure count of a closed circuit: one
+	// that has opened in the meantime stays open.
+	//
+	// The request that probes a half-open circuit is the exception, because
+	// a half-open circuit refuses everything else until its probe has an
+	// outcome, and the gateway reads a body no faster than the client takes
+	// it. So the probe is judged here: a success once the first byte of the
+	// body is in (or the body is empty), a failure when the body broke off
+	// before that. If the body of a probe that succeeded then stalls or is
+	// cut for its size, bodyFailed opens the circuit again.
 	if info != nil && info.blockReason == "" {
 		if br := g.breakers.Get(info.server); br != nil {
-			if resp.StatusCode >= http.StatusInternalServerError {
+			w := info.reply
+			switch {
+			case resp.StatusCode >= http.StatusInternalServerError:
 				g.recordBackendFailure(info.server)
-			} else {
+				if w != nil {
+					w.counted = true
+				}
+			case w != nil && w.watched && br.State() == breaker.StateHalfOpen:
+				if w.broken {
+					g.recordBackendFailure(info.server)
+					w.counted = true
+				} else {
+					w.probe = true
+					br.RecordSuccess()
+					g.setBreakerMetric(info.server, br)
+				}
+			case w != nil && w.watched:
+				w.onBodyEnd = func() {
+					br.RecordLateSuccess()
+					g.setBreakerMetric(info.server, br)
+				}
+			default:
 				br.RecordSuccess()
 				g.setBreakerMetric(info.server, br)
 			}

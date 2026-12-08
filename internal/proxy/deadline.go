@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	// defaultRequestTimeout is what an unset request_timeout means. The stdio
-	// client and the OpenAPI server apply the same 30s default themselves.
+	// defaultRequestTimeout is what an unset request_timeout means, for the
+	// wait for an http or sse backend (replyWatch) and for the write deadline.
+	// The stdio client and the OpenAPI server apply the same 30s default
+	// themselves.
 	defaultRequestTimeout = 30 * time.Second
 
 	// writeGrace is the time a client gets to read a reply after the longest
@@ -70,8 +72,17 @@ func (g *Gateway) replyBudget(b *Backend, mreq *mcp.Request) time.Duration {
 // cache hit and a circuit-open 503 therefore have the longer deadline too.
 //
 // The budget has no term for inspection.dlp reading an http tools/call reply
-// whole: that read has no timeout of its own to add (like the wait for an
-// http backend, #182).
+// whole: it needs none, because request_timeout covers the whole of a plain
+// reply from an http or sse backend, body included (replyWatch).
+//
+// A cache follower that is handed its leader's reply keeps the deadline it
+// has. For an http or sse backend that covers the backend's part of the
+// wait: a reply is only shared when the leader read it whole, which
+// request_timeout bounds (replyWatch), and the follower arrived after the
+// leader had started. It does not cover a leader that is then slow to hand
+// the reply over: the flight is released only after the leader has written
+// the reply to its own client, so a leader whose client reads slowly keeps
+// its followers waiting for that too.
 func (g *Gateway) extendWriteDeadline(w http.ResponseWriter, r *http.Request, b *Backend, mreq *mcp.Request) {
 	srv, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
 	if srv == nil || srv.WriteTimeout <= 0 {

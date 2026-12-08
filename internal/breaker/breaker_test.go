@@ -142,3 +142,32 @@ func TestConfigDefaults(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
+
+// A late success clears the failure count of a closed breaker and leaves an
+// open or half-open one as it is.
+func TestRecordLateSuccess(t *testing.T) {
+	b := New(Config{FailureThreshold: 2, Cooldown: time.Minute})
+	b.RecordFailure()
+	b.RecordLateSuccess()
+	if b.RecordFailure() || b.State() != StateClosed {
+		t.Fatal("a late success must clear the failure count of a closed breaker")
+	}
+	if !b.RecordFailure() || b.State() != StateOpen {
+		t.Fatal("two failures in a row must open the breaker")
+	}
+	b.RecordLateSuccess()
+	if b.State() != StateOpen || b.Allow() {
+		t.Fatal("a late success must not close an open breaker")
+	}
+}
+
+// Trip opens the breaker from any state and restarts the cooldown.
+func TestTrip(t *testing.T) {
+	b := New(Config{FailureThreshold: 5, Cooldown: time.Minute})
+	if !b.Trip() || b.State() != StateOpen || b.Allow() {
+		t.Fatal("Trip must open a closed breaker")
+	}
+	if b.Trip() {
+		t.Fatal("Trip on an open breaker is not a new trip")
+	}
+}
