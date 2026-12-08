@@ -101,15 +101,22 @@ cors:
                       # whose Origin is not on it gets 403 (DNS-rebinding
                       # protection); requests without Origin are unaffected.
                       # "*" accepts any origin. Set a list in production.
+  # allowed_methods and allowed_headers are optional. Left out, they default
+  # to the lists below, which cover a browser MCP client. A list you set
+  # replaces the default, so keep these entries when you add your own.
   allowed_methods:
     - GET
     - POST
+    - DELETE          # ends a session
     - OPTIONS
   allowed_headers:
     - Content-Type
     - Authorization
     - X-API-Key
+    - X-Request-ID
     - Mcp-Session-Id
+    - MCP-Protocol-Version   # sent on every request after initialize
+    - Last-Event-ID          # resumes an SSE stream
   max_age: "86400"
 
 # Audit logging

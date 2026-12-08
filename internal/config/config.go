@@ -843,6 +843,30 @@ type CORSConfig struct {
 	MaxAge         string   `yaml:"max_age"`
 }
 
+// validate rejects blank allowed_methods and allowed_headers entries. Each
+// list is sent as one comma-separated header, so a blank entry would become
+// an empty value or a dangling comma. A disabled block is not checked: its
+// lists are not used.
+func (c *CORSConfig) validate() error {
+	if c == nil || !c.Enabled {
+		return nil
+	}
+	for _, f := range []struct {
+		key  string
+		list []string
+	}{
+		{"cors.allowed_methods", c.AllowedMethods},
+		{"cors.allowed_headers", c.AllowedHeaders},
+	} {
+		for i, v := range f.list {
+			if strings.TrimSpace(v) == "" {
+				return fmt.Errorf("%s[%d]: entry is empty; remove it, or leave %s out to use the default", f.key, i, f.key)
+			}
+		}
+	}
+	return nil
+}
+
 // Load reads and validates configuration from a YAML file.
 func Load(path string) (*Config, error) {
 	return load(path, false)
@@ -970,6 +994,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("allowed_hosts: %w", err)
 	}
 	if _, err := clientip.New(c.TrustedProxies); err != nil {
+		return err
+	}
+	if err := c.CORS.validate(); err != nil {
 		return err
 	}
 

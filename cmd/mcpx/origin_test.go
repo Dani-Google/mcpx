@@ -267,3 +267,84 @@ func TestRefusalAuditClientIP(t *testing.T) {
 		})
 	}
 }
+
+// The cors block of the config reaches the CORS middleware on /mcp/: lists and
+// max_age the operator set are used as is, and lists left out get the
+// defaults (#178).
+func TestCORSConfigReachesMiddleware(t *testing.T) {
+	const origin = "https://app.example.com"
+	preflight := func(t *testing.T, c *config.CORSConfig) http.Header {
+		t.Helper()
+		h, _ := testHandler(t, &config.Config{Listen: ":8080", CORS: c})
+		r := httptest.NewRequest(http.MethodOptions, "/mcp/demo", nil)
+		r.Host = "gw"
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("preflight status = %d, body %s", w.Code, w.Body.String())
+		}
+		return w.Header()
+	}
+	const (
+		defMethods = "GET, POST, DELETE, OPTIONS"
+		defHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+	)
+	tests := []struct {
+		name                                             string
+		cors                                             *config.CORSConfig
+		wantOrigin, wantMethods, wantHeaders, wantMaxAge string
+	}{
+		{
+			name:        "only origins set",
+			cors:        &config.CORSConfig{Enabled: true, AllowedOrigins: []string{origin}},
+			wantOrigin:  origin,
+			wantMethods: defMethods, wantHeaders: defHeaders, wantMaxAge: "86400",
+		},
+		{
+			name: "everything set",
+			cors: &config.CORSConfig{
+				Enabled:        true,
+				AllowedOrigins: []string{origin},
+				AllowedMethods: []string{"POST", "OPTIONS"},
+				AllowedHeaders: []string{"Content-Type", "X-Custom"},
+				MaxAge:         "600",
+			},
+			wantOrigin:  origin,
+			wantMethods: "POST, OPTIONS", wantHeaders: "Content-Type, X-Custom", wantMaxAge: "600",
+		},
+		{
+			name:        "no cors block",
+			cors:        nil,
+			wantOrigin:  "*",
+			wantMethods: defMethods, wantHeaders: defHeaders, wantMaxAge: "86400",
+		},
+		{
+			name: "disabled block is ignored",
+			cors: &config.CORSConfig{
+				AllowedOrigins: []string{"https://other.example"},
+				AllowedMethods: []string{"POST"},
+				AllowedHeaders: []string{"X-Custom"},
+				MaxAge:         "600",
+			},
+			wantOrigin:  "*",
+			wantMethods: defMethods, wantHeaders: defHeaders, wantMaxAge: "86400",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := preflight(t, tt.cors)
+			for name, want := range map[string]string{
+				"Access-Control-Allow-Origin":   tt.wantOrigin,
+				"Access-Control-Allow-Methods":  tt.wantMethods,
+				"Access-Control-Allow-Headers":  tt.wantHeaders,
+				"Access-Control-Max-Age":        tt.wantMaxAge,
+				"Access-Control-Expose-Headers": "Mcp-Session-Id",
+			} {
+				if got := h.Get(name); got != want {
+					t.Errorf("%s = %q, want %q", name, got, want)
+				}
+			}
+		})
+	}
+}

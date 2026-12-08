@@ -276,18 +276,39 @@ The per-tool limit is keyed by the tool name in the request, across all servers,
 
 ## CORS
 
-Browser-based MCP clients need CORS headers. Configure them with:
+Browser-based MCP clients need CORS headers. To let one origin in, this is all you need:
 
 ```yaml
 cors:
   enabled: true
   allowed_origins: ["https://app.example.com"]   # "*" allows any origin
-  allowed_methods: [GET, POST, OPTIONS]
-  allowed_headers: [Content-Type, Authorization, X-API-Key, Mcp-Session-Id]
+```
+
+Every field, with the defaults written out:
+
+```yaml
+cors:
+  enabled: true
+  allowed_origins: ["https://app.example.com"]
+  allowed_methods: [GET, POST, DELETE, OPTIONS]
+  allowed_headers: [Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID]
   max_age: "86400"                               # preflight cache, seconds
 ```
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with its defaults: any origin (`*`), methods `GET, POST, OPTIONS`, headers `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id`, and a preflight cache of 86400 seconds. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+| Field | Default | Sent as |
+|---|---|---|
+| `allowed_origins` | none with `enabled: true` (every request that has an `Origin` is refused, see below) | `Access-Control-Allow-Origin` |
+| `allowed_methods` | `GET, POST, DELETE, OPTIONS` | `Access-Control-Allow-Methods` |
+| `allowed_headers` | `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID` | `Access-Control-Allow-Headers` |
+| `max_age` | `86400` | `Access-Control-Max-Age` |
+
+`allowed_methods`, `allowed_headers` and `max_age` each fall back to their default when left out or empty. A list you do set replaces the default, it is not added to it: if you set `allowed_headers` to add a header of your own, keep the default entries your client needs. A blank entry in `allowed_methods` or `allowed_headers` (`""`, or only spaces) fails the config load with the field named, for example `cors.allowed_headers[1]: entry is empty`.
+
+The defaults cover what a browser client of the MCP Streamable HTTP transport sends ([spec 2025-06-18, Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)): it POSTs messages, may GET an SSE stream and should DELETE to end a session; after `initialize` it must send `MCP-Protocol-Version` on every request, and `Mcp-Session-Id` when the server set one; it sends `Last-Event-ID` to resume a stream. A client that sends any other header that is not [CORS-safelisted](https://fetch.spec.whatwg.org/#cors-safelisted-request-header) needs it added to `allowed_headers`.
+
+mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id` with every CORS reply. Without it, page JavaScript cannot read the session id from the `initialize` reply. This header is fixed and has no config field.
+
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
 

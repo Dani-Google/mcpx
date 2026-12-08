@@ -341,3 +341,213 @@ func TestOriginGuardWildcardIsPassThrough(t *testing.T) {
 		t.Fatalf("status = %d", w.Code)
 	}
 }
+
+// Issue #178: enabled: true with only allowed_origins reaches Middleware with
+// nil methods and headers. They must fall back to the defaults, or a browser
+// preflight gets empty Allow-Methods / Allow-Headers and refuses the POST.
+func TestOmittedMethodsAndHeadersDefault(t *testing.T) {
+	defMethods, defHeaders := wantDefaultMethods, wantDefaultHeaders
+
+	tests := []struct {
+		name        string
+		cfg         Config
+		wantMethods string
+		wantHeaders string
+	}{
+		{
+			name:        "only origins set",
+			cfg:         Config{AllowedOrigins: []string{"https://app.example.com"}},
+			wantMethods: defMethods,
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "empty lists",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedMethods: []string{},
+				AllowedHeaders: []string{},
+			},
+			wantMethods: defMethods,
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "only methods set",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedMethods: []string{"POST"},
+			},
+			wantMethods: "POST",
+			wantHeaders: defHeaders,
+		},
+		{
+			name: "only headers set",
+			cfg: Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedHeaders: []string{"Content-Type"},
+			},
+			wantMethods: defMethods,
+			wantHeaders: "Content-Type",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := Middleware(tt.cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("preflight should not reach the next handler")
+			}))
+			req := httptest.NewRequest("OPTIONS", "/mcp/demo", nil)
+			req.Header.Set("Origin", "https://app.example.com")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("status = %d, want 204", w.Code)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != "https://app.example.com" {
+				t.Errorf("Allow-Origin = %q", got)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Methods"); got != tt.wantMethods {
+				t.Errorf("Allow-Methods = %q, want %q", got, tt.wantMethods)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Headers"); got != tt.wantHeaders {
+				t.Errorf("Allow-Headers = %q, want %q", got, tt.wantHeaders)
+			}
+		})
+	}
+}
+
+// The defaults as the docs and CHANGELOG quote them. Kept as literals on
+// purpose: comparing against DefaultConfig() would let the lists drift.
+const (
+	wantDefaultMethods = "GET, POST, DELETE, OPTIONS"
+	wantDefaultHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+	wantExposeHeaders  = "Mcp-Session-Id"
+)
+
+func corsServe(cfg Config, method, origin string) *httptest.ResponseRecorder {
+	handler := Middleware(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(method, "/mcp/demo", nil)
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+	return w
+}
+
+// The default lists carry what a browser client of the MCP Streamable HTTP
+// transport sends (spec 2025-06-18): Mcp-Session-Id and MCP-Protocol-Version
+// on every request after initialize, Last-Event-ID to resume a stream, DELETE
+// to end a session.
+func TestDefaultListsArePinned(t *testing.T) {
+	const origin = "https://app.example.com"
+	tests := []struct {
+		name       string
+		cfg        Config
+		method     string
+		wantStatus int
+		wantOrigin string
+	}{
+		{"DefaultConfig preflight", DefaultConfig(), "OPTIONS", http.StatusNoContent, "*"},
+		{"only origins, preflight", Config{AllowedOrigins: []string{origin}}, "OPTIONS", http.StatusNoContent, origin},
+		{"only origins, POST", Config{AllowedOrigins: []string{origin}}, "POST", http.StatusOK, origin},
+		{"only origins, GET", Config{AllowedOrigins: []string{origin}}, "GET", http.StatusOK, origin},
+		{"wildcard origin, lists omitted, preflight", Config{AllowedOrigins: []string{"*"}}, "OPTIONS", http.StatusNoContent, "*"},
+		{"wildcard origin, lists omitted, POST", Config{AllowedOrigins: []string{"*"}}, "POST", http.StatusOK, "*"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := corsServe(tt.cfg, tt.method, origin)
+			if w.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", w.Code, tt.wantStatus)
+			}
+			h := w.Header()
+			if got := h.Get("Access-Control-Allow-Origin"); got != tt.wantOrigin {
+				t.Errorf("Allow-Origin = %q, want %q", got, tt.wantOrigin)
+			}
+			if got := h.Get("Access-Control-Allow-Methods"); got != wantDefaultMethods {
+				t.Errorf("Allow-Methods = %q, want %q", got, wantDefaultMethods)
+			}
+			if got := h.Get("Access-Control-Allow-Headers"); got != wantDefaultHeaders {
+				t.Errorf("Allow-Headers = %q, want %q", got, wantDefaultHeaders)
+			}
+			if got := h.Get("Access-Control-Expose-Headers"); got != wantExposeHeaders {
+				t.Errorf("Expose-Headers = %q, want %q", got, wantExposeHeaders)
+			}
+			if got := h.Get("Access-Control-Max-Age"); got != "86400" {
+				t.Errorf("Max-Age = %q, want 86400", got)
+			}
+		})
+	}
+}
+
+// Page JavaScript can read Mcp-Session-Id only when it is exposed, whatever
+// lists the operator set.
+func TestExposeHeadersSentWithCustomLists(t *testing.T) {
+	cfg := Config{
+		AllowedOrigins: []string{"https://app.example.com"},
+		AllowedMethods: []string{"POST"},
+		AllowedHeaders: []string{"Content-Type"},
+	}
+	for _, method := range []string{"OPTIONS", "POST"} {
+		w := corsServe(cfg, method, "https://app.example.com")
+		if got := w.Header().Get("Access-Control-Expose-Headers"); got != wantExposeHeaders {
+			t.Errorf("%s: Expose-Headers = %q, want %q", method, got, wantExposeHeaders)
+		}
+	}
+	// A refused origin gets no CORS headers at all.
+	w := corsServe(cfg, "POST", "https://evil.example")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+	for _, name := range []string{"Access-Control-Allow-Origin", "Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Expose-Headers"} {
+		if got, ok := w.Header()[name]; ok {
+			t.Errorf("refused origin got %s: %q", name, got)
+		}
+	}
+}
+
+// Config load rejects blank entries; the middleware still must never turn one
+// into an empty header or a dangling comma.
+func TestBlankEntriesNeverReachTheHeader(t *testing.T) {
+	tests := []struct {
+		name        string
+		methods     []string
+		headers     []string
+		wantMethods string
+		wantHeaders string
+	}{
+		{"single empty string", []string{""}, []string{""}, wantDefaultMethods, wantDefaultHeaders},
+		{"whitespace only", []string{" "}, []string{"\t ", " "}, wantDefaultMethods, wantDefaultHeaders},
+		{"blank around a value", []string{"", "POST", ""}, []string{" ", "Content-Type", ""}, "POST", "Content-Type"},
+		{"padded values", []string{" GET ", "POST"}, []string{" Content-Type", "X-Custom "}, "GET, POST", "Content-Type, X-Custom"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				AllowedOrigins: []string{"https://app.example.com"},
+				AllowedMethods: tt.methods,
+				AllowedHeaders: tt.headers,
+			}
+			w := corsServe(cfg, "OPTIONS", "https://app.example.com")
+			if got := w.Header().Get("Access-Control-Allow-Methods"); got != tt.wantMethods {
+				t.Errorf("Allow-Methods = %q, want %q", got, tt.wantMethods)
+			}
+			if got := w.Header().Get("Access-Control-Allow-Headers"); got != tt.wantHeaders {
+				t.Errorf("Allow-Headers = %q, want %q", got, tt.wantHeaders)
+			}
+		})
+	}
+}
+
+// Middleware must not write to the caller's slices.
+func TestMiddlewareDoesNotChangeCallerConfig(t *testing.T) {
+	methods := []string{" POST ", ""}
+	headers := []string{"", " Content-Type"}
+	cfg := Config{AllowedOrigins: []string{"https://app.example.com"}, AllowedMethods: methods, AllowedHeaders: headers}
+	_ = corsServe(cfg, "OPTIONS", "https://app.example.com")
+	if methods[0] != " POST " || methods[1] != "" || headers[0] != "" || headers[1] != " Content-Type" {
+		t.Errorf("caller slices changed: %q %q", methods, headers)
+	}
+}

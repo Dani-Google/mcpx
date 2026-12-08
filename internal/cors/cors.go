@@ -28,10 +28,15 @@ type Config struct {
 	// empty list therefore refuses every request that has an Origin.
 	AllowedOrigins []string
 
-	// AllowedMethods defaults to ["GET", "POST", "OPTIONS"].
+	// AllowedMethods is sent as Access-Control-Allow-Methods. Entries are
+	// trimmed and blank ones dropped; when nothing is left it defaults to
+	// GET, POST, DELETE, OPTIONS.
 	AllowedMethods []string
 
-	// AllowedHeaders defaults to common MCP headers.
+	// AllowedHeaders is sent as Access-Control-Allow-Headers. Entries are
+	// trimmed and blank ones dropped; when nothing is left it defaults to
+	// Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id,
+	// MCP-Protocol-Version, Last-Event-ID.
 	AllowedHeaders []string
 
 	// MaxAge is the preflight cache duration in seconds. Defaults to 86400 (24h).
@@ -58,20 +63,53 @@ func normalizeOrigin(o string) string {
 	return o
 }
 
-// DefaultConfig returns a sensible default CORS configuration.
+// exposeHeaders is sent as Access-Control-Expose-Headers. A server may return
+// the session id in an Mcp-Session-Id response header and the client must
+// send it back on every later request (MCP Streamable HTTP, Session
+// Management). It is not a CORS-safelisted response header, so page
+// JavaScript can read it only when it is exposed.
+const exposeHeaders = "Mcp-Session-Id"
+
+// DefaultConfig returns the default CORS configuration: any origin, and the
+// methods and request headers a browser client of the MCP Streamable HTTP
+// transport uses (spec 2025-06-18, basic/transports). The client POSTs
+// messages, may GET an SSE stream and should DELETE to end a session. After
+// initialize it must send Mcp-Session-Id (when the server set one) and
+// MCP-Protocol-Version on every request, and it sends Last-Event-ID to
+// resume a stream.
 func DefaultConfig() Config {
 	return Config{
 		AllowedOrigins: []string{"*"},
-		AllowedMethods: []string{"GET", "POST", "OPTIONS"},
+		AllowedMethods: []string{"GET", "POST", "DELETE", "OPTIONS"},
 		AllowedHeaders: []string{
 			"Content-Type",
 			"Authorization",
 			"X-API-Key",
 			"X-Request-ID",
 			"Mcp-Session-Id",
+			"MCP-Protocol-Version",
+			"Last-Event-ID",
 		},
 		MaxAge: "86400",
 	}
+}
+
+// headerList joins the non-blank entries of list, trimmed, for a header
+// value. When none is left it joins def instead: an empty list means "not
+// set", because an empty Allow-Methods or Allow-Headers fails every preflight.
+// Config load rejects blank entries; dropping them here keeps a stray one
+// from ever producing an empty value or a dangling comma.
+func headerList(list, def []string) string {
+	kept := make([]string, 0, len(list))
+	for _, v := range list {
+		if v = strings.TrimSpace(v); v != "" {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == 0 {
+		kept = def
+	}
+	return strings.Join(kept, ", ")
 }
 
 // originSet returns the normalised allowed origins and whether "*" is listed.
@@ -115,8 +153,10 @@ func OriginGuard(cfg Config, next http.Handler) http.Handler {
 func Middleware(cfg Config, next http.Handler) http.Handler {
 	origins, allowAll := originSet(cfg.AllowedOrigins)
 
-	methods := strings.Join(cfg.AllowedMethods, ", ")
-	headers := strings.Join(cfg.AllowedHeaders, ", ")
+	// Each list falls back to its default on its own.
+	def := DefaultConfig()
+	methods := headerList(cfg.AllowedMethods, def.AllowedMethods)
+	headers := headerList(cfg.AllowedHeaders, def.AllowedHeaders)
 	maxAge := cfg.MaxAge
 	if maxAge == "" {
 		maxAge = "86400"
@@ -148,6 +188,7 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Methods", methods)
 		w.Header().Set("Access-Control-Allow-Headers", headers)
 		w.Header().Set("Access-Control-Max-Age", maxAge)
+		w.Header().Set("Access-Control-Expose-Headers", exposeHeaders)
 
 		// Handle preflight
 		if r.Method == http.MethodOptions {

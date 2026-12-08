@@ -1001,3 +1001,60 @@ func TestValidateAuthTypeRequiredWhenEnabled(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) { loadFromString(t, base+tt.auth) })
 	}
 }
+
+// A blank cors.allowed_methods or cors.allowed_headers entry would be sent as
+// an empty value or a dangling comma, so the load fails and names the field.
+func TestCORSBlankEntriesRejected(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) string {
+		p := filepath.Join(dir, "c.yaml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	const base = "listen: \"127.0.0.1:8080\"\ncors:\n  enabled: true\n  allowed_origins: [\"https://app.example.com\"]\n"
+
+	bad := []struct {
+		name, yaml, want string
+	}{
+		{"empty method", "  allowed_methods: [\"\"]\n", "cors.allowed_methods[0]"},
+		{"whitespace header", "  allowed_headers: [\" \"]\n", "cors.allowed_headers[0]"},
+		// The YAML decoder drops the null, so the empty string is entry 1.
+		{"null and empty around a method", "  allowed_methods: [null, \"POST\", \"\"]\n", "cors.allowed_methods[1]"},
+		{"empty after a header", "  allowed_headers: [\"Content-Type\", \"\"]\n", "cors.allowed_headers[1]"},
+		{"tab header", "  allowed_headers: [\"Content-Type\", \"\\t\"]\n", "cors.allowed_headers[1]"},
+	}
+	for _, tt := range bad {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(write(base + tt.yaml))
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "empty") {
+				t.Errorf("err = %v, want it to name %s and say the entry is empty", err, tt.want)
+			}
+		})
+	}
+
+	good := []struct {
+		name, yaml string
+	}{
+		{"lists left out", ""},
+		{"empty lists", "  allowed_methods: []\n  allowed_headers: []\n"},
+		{"null lists", "  allowed_methods: ~\n  allowed_headers: ~\n"},
+		{"set lists", "  allowed_methods: [POST]\n  allowed_headers: [Content-Type, X-Custom]\n"},
+	}
+	for _, tt := range good {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := Load(write(base + tt.yaml)); err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+
+	// A disabled block is ignored at run time, so it must not stop the load.
+	if _, err := Load(write("listen: \"127.0.0.1:8080\"\ncors:\n  enabled: false\n  allowed_methods: [\"\"]\n")); err != nil {
+		t.Errorf("disabled block: unexpected error: %v", err)
+	}
+}
