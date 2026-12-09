@@ -65,6 +65,31 @@ func TestRunScanUsageErrors(t *testing.T) {
 	}
 }
 
+func TestRunScanReportsMalformedConfigPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broken.yaml")
+	writeConfig(t, path, "listen: [\n")
+
+	var out, errOut bytes.Buffer
+	if code := runScan([]string{path}, &out, &errOut); code != scanExitError {
+		t.Fatalf("scan exit = %d, want %d (stderr: %s)", code, scanExitError, errOut.String())
+	}
+	if want := "mcpx scan: " + path + ": parsing config file:"; !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", errOut.String(), want)
+	}
+}
+
+func TestRunScanReportsMissingConfigPathOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+
+	var out, errOut bytes.Buffer
+	if code := runScan([]string{path}, &out, &errOut); code != scanExitError {
+		t.Fatalf("scan exit = %d, want %d (stderr: %s)", code, scanExitError, errOut.String())
+	}
+	if stderr := errOut.String(); strings.Count(stderr, path) != 1 {
+		t.Errorf("stderr = %q, want it to name %q once", stderr, path)
+	}
+}
+
 // TestRunScanPoisonedDemo scans the bundled malicious demo server end to end
 // through the CLI: report formats, exit codes, and baseline creation.
 func TestRunScanPoisonedDemo(t *testing.T) {
