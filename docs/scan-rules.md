@@ -19,6 +19,8 @@ scanning, each alert links here. Severity decides the exit code: `--fail-on`
 | MCPX011 | oversized-description | low |
 | MCPX012 | high-risk-capability | info |
 | MCPX013 | unsafe-tool-name | high |
+| MCPX014 | unpinned-package | medium |
+| MCPX015 | insecure-transport | medium, high with headers |
 
 The first thing to check for any finding is whether you trust the server. If
 you do not, remove it from the config. The notes below cover what to do when
@@ -110,3 +112,44 @@ look-alikes, or fullwidth letters and digits.
 
 Rename the tool to a clear, ordinary name. MCPX001 separately detects
 zero-width characters and bidirectional override characters.
+
+## MCPX014 unpinned-package
+
+A stdio server is started through a launcher that downloads its package or
+image on demand (`npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`,
+`pipx run` or `docker run`), and the entry does not name an exact version.
+The client then runs whatever is published under that name each time it
+starts, with your user's rights. A hijacked or typo-squatted release runs
+before any tool is listed; `--baseline` only notices changed tool definitions
+after the new code has already run. The rule reads only the config entry, so
+it also fires for a server that failed to start or was skipped.
+
+Pin an exact version:
+
+- npm style: `name@1.2.3` or `@scope/name@1.2.3`. A bare name, `@latest`, a
+  tag such as `@next` and ranges such as `@^1` are not pinned.
+- Python style: `name==1.2.3`, `uvx --from name==1.2.3 cmd`, or uvx's
+  `name@1.2.3`. `@latest` and ranges such as `>=1.0` are not pinned.
+- Docker: `image@sha256:<digest>`, or a tag other than `latest` such as
+  `image:1.4.2`. A digest is the stronger pin, because a tag can be moved.
+
+A local path, a `file:` reference, a git or URL spec and npm's `user/repo`
+GitHub shorthand are not registry packages and are not reported. A version
+or tag taken from a variable, such as `pkg@${VER}` or `image:${TAG}`, cannot be
+checked and is reported as unpinned. Only an argument that reads as a package
+or image name is reported, which keeps most flag values out of the finding; a
+value-taking flag scan does not know about can still be shown if its value
+looks like a package name.
+
+## MCPX015 insecure-transport
+
+A remote server URL uses `http://` and the host is not `localhost`,
+`127.0.0.0/8` or `::1`. Tool calls, their results and any headers travel in
+clear text, so anyone on the network path can read or change them. The
+finding is medium, and high when the entry also sets `headers`, because those
+usually carry a credential (an `Authorization` token, say) that is then sent
+in clear text. Header values are never shown in the finding, and the URL is
+shown as scheme and host only, since some servers put a token in the path.
+
+Use the server's `https://` URL. If it only speaks plain http, reach it over a
+tunnel or VPN, or run it on the same machine and connect through loopback.

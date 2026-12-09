@@ -167,6 +167,7 @@ func Analyze(results []ServerResult) []Finding {
 	texts := map[string]map[string]string{}
 	for _, r := range results {
 		found := AnalyzeInstructions(r.Name, r.Instructions)
+		found = append(found, AnalyzeServer(r.Server)...)
 		texts[r.Name] = map[string]string{}
 		for _, raw := range r.rawTools {
 			found = append(found, AnalyzeTool(r.Name, raw)...)

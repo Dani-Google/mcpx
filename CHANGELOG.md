@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Add two config rules that read only the server entry, so they also fire for servers that failed to start or were skipped: `unpinned-package` (MCPX014, medium) for stdio servers started through `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`, `pipx run` or `docker run` without an exact version, and `insecure-transport` (MCPX015, medium, high when the entry sets `headers`) for remote servers reached over plain `http://` to a non-loopback host. Header and env values never appear in a finding. (#214)
 - Add a high-severity `unsafe-tool-name` rule (MCPX013) to detect tool names containing path traversal, path separators, control characters, mixed-script look-alikes, or fullwidth letters and digits.
 
 ### Changed

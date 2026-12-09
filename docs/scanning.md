@@ -22,6 +22,8 @@ No Go toolchain needed: the script downloads the release binary for your OS and 
 | `directive-language`, `encoded-payload`, `name-collision`, `hidden-padding` | medium | Imperative orders to the model, opaque blobs, duplicate tool names, whitespace padding that hides text |
 | `oversized-description`, `high-risk-capability` | low / info | Very long descriptions; tools whose name says they run commands, delete data, or move money, or that the server marks `destructiveHint` |
 | `unsafe-tool-name` | high | Path traversal, path separators, control characters, mixed-script look-alikes and fullwidth characters in tool names. |
+| `unpinned-package` | medium | A stdio server started through `npx`, `uvx`, `pipx run`, `docker run` or a similar launcher with no exact version, so the latest release runs on every start. Read from the config, so it also covers servers that failed to start |
+| `insecure-transport` | medium / high | A remote server reached over plain `http://` to a non-loopback host; high when the entry also sends `headers` |
 
 ```
   utils  stdio · go run ./examples/poisoned-mcp  5 tools
