@@ -446,22 +446,24 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	rejectOrigin := func(r *http.Request, origin string) {
 		refused(r, originRejectReason(origin))
 	}
-	// /health, /servers, /metrics and the metadata route get the Origin check
-	// but no CORS headers, so a web page cannot read them cross-origin.
+	// Operational endpoints get Origin validation without CORS headers.
+	// MCP and OAuth metadata endpoints get full CORS handling.
 	statusRoute := func(h http.Handler) http.Handler { return h }
+	corsCfg := cors.DefaultConfig()
 	if cfg.CORS != nil && cfg.CORS.Enabled {
-		corsCfg := cors.Config{
+		corsCfg = cors.Config{
 			AllowedOrigins: cfg.CORS.AllowedOrigins,
 			AllowedMethods: cfg.CORS.AllowedMethods,
 			AllowedHeaders: cfg.CORS.AllowedHeaders,
 			MaxAge:         cfg.CORS.MaxAge,
 			OnReject:       rejectOrigin,
 		}
-		handler = cors.Middleware(corsCfg, handler)
 		statusRoute = func(h http.Handler) http.Handler { return cors.OriginGuard(corsCfg, h) }
-	} else {
-		handler = cors.Middleware(cors.DefaultConfig(), handler)
 	}
+	corsRoute := func(h http.Handler) http.Handler {
+		return cors.Middleware(corsCfg, h)
+	}
+	handler = corsRoute(handler)
 
 	// ops.require_auth puts /health, /servers and /metrics behind the same
 	// auth as /mcp/. Validate guarantees auth is enabled then. The Origin
@@ -494,7 +496,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 	// When acting as an OAuth 2.1 resource server, publish RFC 9728 Protected
 	// Resource Metadata so clients can discover the authorization server.
 	if cfg.Auth != nil && cfg.Auth.Enabled && cfg.Auth.Type == "oauth" && cfg.Auth.OAuth != nil {
-		mux.Handle(auth.MetadataPath, statusRoute(auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth)))
+		mux.Handle(auth.MetadataPath, corsRoute(auth.ProtectedResourceMetadataHandler(*cfg.Auth.OAuth)))
 	}
 
 	// The Host check wraps every route, whether or not the request has an

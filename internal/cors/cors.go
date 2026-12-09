@@ -66,9 +66,10 @@ func normalizeOrigin(o string) string {
 // exposeHeaders is sent as Access-Control-Expose-Headers. A server may return
 // the session id in an Mcp-Session-Id response header and the client must
 // send it back on every later request (MCP Streamable HTTP, Session
-// Management). It is not a CORS-safelisted response header, so page
-// JavaScript can read it only when it is exposed.
-const exposeHeaders = "Mcp-Session-Id"
+// Management). OAuth clients also need to read WWW-Authenticate on 401
+// responses to discover protected resource metadata. Neither header is
+// CORS-safelisted, so page JavaScript can read them only when exposed.
+const exposeHeaders = "Mcp-Session-Id, WWW-Authenticate"
 
 // DefaultConfig returns the default CORS configuration: any origin, and the
 // methods and request headers a browser client of the MCP Streamable HTTP

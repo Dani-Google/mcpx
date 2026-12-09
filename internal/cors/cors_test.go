@@ -420,7 +420,7 @@ func TestOmittedMethodsAndHeadersDefault(t *testing.T) {
 const (
 	wantDefaultMethods = "GET, POST, DELETE, OPTIONS"
 	wantDefaultHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
-	wantExposeHeaders  = "Mcp-Session-Id"
+	wantExposeHeaders  = "Mcp-Session-Id, WWW-Authenticate"
 )
 
 func corsServe(cfg Config, method, origin string) *httptest.ResponseRecorder {

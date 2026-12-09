@@ -120,6 +120,8 @@ A single `auth.token` identifies the caller as client `default`. To give each ca
 
 In `oauth` mode mcpx acts as an OAuth 2.1 protected resource server aligned with the [MCP authorization spec](https://modelcontextprotocol.io/specification/draft/basic/authorization): it verifies JWT signatures (RSA `RS*`/`PS*`, ECDSA `ES256`/`ES384`/`ES512`, and Ed25519 `EdDSA`) against the authorization server's JWKS and enforces **audience binding** (RFC 8707): a token is rejected unless its `aud` claim names this gateway, which is the spec's defense against token-passthrough and confused-deputy attacks. It also publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) Protected Resource Metadata at `/.well-known/oauth-protected-resource` and advertises it via `WWW-Authenticate` on `401` responses.
 
+Browser clients can read `WWW-Authenticate` on `401` responses to discover the protected resource metadata. The metadata endpoint uses the same CORS settings as `/mcp/`, including preflight handling, and remains accessible without credentials so clients can discover the authorization server before logging in.
+
 ```yaml
 auth:
   enabled: true
@@ -306,9 +308,9 @@ cors:
 
 The defaults cover what a browser client of the MCP Streamable HTTP transport sends ([spec 2025-06-18, Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)): it POSTs messages, may GET an SSE stream and should DELETE to end a session; after `initialize` it must send `MCP-Protocol-Version` on every request, and `Mcp-Session-Id` when the server set one; it sends `Last-Event-ID` to resume a stream. A client that sends any other header that is not [CORS-safelisted](https://fetch.spec.whatwg.org/#cors-safelisted-request-header) needs it added to `allowed_headers`.
 
-mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id` with every CORS reply. Without it, page JavaScript cannot read the session id from the `initialize` reply. This header is fixed and has no config field.
+mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate` with every CORS reply. This lets page JavaScript read the session id from the `initialize` reply and the OAuth challenge from a `401` response. This header is fixed and has no config field.
 
-If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` only; `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
+If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and `/.well-known/oauth-protected-resource` (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
 
@@ -322,7 +324,7 @@ The MCP Streamable HTTP transport says servers "MUST validate the `Origin` heade
 - A browser also sends `Origin` on same-origin POSTs, so a page served by the gateway itself must have its own origin on the list too.
 - An empty list (`enabled: true` with no `allowed_origins`) refuses every request that has an `Origin`.
 
-The check also runs on `/health`, `/servers`, `/metrics` and the OAuth metadata route, which send no CORS headers. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind. The [Host check](#host-check-dns-rebinding) below covers those. Refused requests are written to the audit log (when audit is on) and counted in the HTTP metrics (`mcpx_requests_total`, status `4xx`).
+The check also runs on `/health`, `/servers` and `/metrics`, which send no CORS headers. It sees only requests that carry `Origin`; browsers leave it off same-origin GETs, which is what a page sees after a successful DNS rebind. The [Host check](#host-check-dns-rebinding) below covers those. Refused requests are written to the audit log (when audit is on) and counted in the HTTP metrics (`mcpx_requests_total`, status `4xx`).
 
 The default stays `*`. That is fine for rebinding on loopback because of the Host check below.
 
