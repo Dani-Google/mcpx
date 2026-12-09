@@ -802,10 +802,29 @@ func (c *Client) Close() error {
 type Manager struct {
 	mu      sync.Mutex
 	clients map[string]*Client
+	// retiring holds one channel per client that a reload replaced or
+	// removed and whose Close is still running; the channel is closed when
+	// that Close returns. CloseAll waits on them so a shutdown right after a
+	// reload does not leave the retired child running (issue #204).
+	retiring map[chan struct{}]struct{}
 }
 
 func NewManager() *Manager {
-	return &Manager{clients: make(map[string]*Client)}
+	return &Manager{clients: make(map[string]*Client), retiring: make(map[chan struct{}]struct{})}
+}
+
+// retireLocked closes old in the background and records it so CloseAll can
+// wait for it. m.mu must be held.
+func (m *Manager) retireLocked(old *Client) {
+	done := make(chan struct{})
+	m.retiring[done] = struct{}{}
+	go func() {
+		_ = old.Close()
+		m.mu.Lock()
+		delete(m.retiring, done)
+		m.mu.Unlock()
+		close(done)
+	}()
 }
 
 // Ensure returns the client for name, reusing the running one when the spawn
@@ -817,7 +836,7 @@ func (m *Manager) Ensure(name string, cfg Config) *Client {
 		if reflect.DeepEqual(c.cfg, cfg) {
 			return c
 		}
-		go func(old *Client) { _ = old.Close() }(c)
+		m.retireLocked(c)
 	}
 	c := NewClient(name, cfg)
 	m.clients[name] = c
@@ -830,13 +849,16 @@ func (m *Manager) Prune(active map[string]bool) {
 	defer m.mu.Unlock()
 	for name, c := range m.clients {
 		if !active[name] {
-			go func(old *Client) { _ = old.Close() }(c)
+			m.retireLocked(c)
 			delete(m.clients, name)
 		}
 	}
 }
 
-// CloseAll shuts down every child process, concurrently, and waits.
+// CloseAll shuts down every child process, concurrently, and waits. That
+// includes children a reload retired whose Close has not finished yet: each
+// Close ends within shutdownGrace plus the time to reap a killed child, and
+// they all run at once, so CloseAll is bounded the same way.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
 	clients := make([]*Client, 0, len(m.clients))
@@ -844,7 +866,16 @@ func (m *Manager) CloseAll() {
 		clients = append(clients, c)
 	}
 	m.clients = make(map[string]*Client)
+	retiring := make([]chan struct{}, 0, len(m.retiring))
+	for done := range m.retiring {
+		retiring = append(retiring, done)
+	}
 	m.mu.Unlock()
+	defer func() {
+		for _, done := range retiring {
+			<-done
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for _, c := range clients {

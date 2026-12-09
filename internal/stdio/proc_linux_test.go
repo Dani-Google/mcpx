@@ -113,3 +113,12 @@ func TestSelfExitKillsGrandchild(t *testing.T) {
 	}
 	assertGone(t, pid)
 }
+
+// assertGoneNow fails unless the process is already gone or a zombie, with
+// no grace period.
+func assertGoneNow(t *testing.T, pid int) {
+	t.Helper()
+	if err := syscall.Kill(pid, 0); err != syscall.ESRCH && !isZombie(pid) {
+		t.Errorf("process %d is still running", pid)
+	}
+}

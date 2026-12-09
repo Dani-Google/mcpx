@@ -15,3 +15,6 @@ func killPid(pid int) {
 
 // assertGone is a no-op where the process group is not killed.
 func assertGone(*testing.T, int) {}
+
+// assertGoneNow is a no-op here; callers check the client's exit instead.
+func assertGoneNow(*testing.T, int) {}
