@@ -153,7 +153,17 @@ type Client struct {
 
 	seq atomic.Uint64 // internal JSON-RPC ID sequence
 
-	// mu guards process lifecycle, stdin writes, and the handshake cache.
+	// wsem (capacity 1) is held for the whole of one write to the child's
+	// stdin, so lines never interleave. It is taken before mu and can be given
+	// up when the caller's context ends, so a call queued behind a stuck write
+	// can leave. Lock order: wsem, then mu, then pmu.
+	wsem chan struct{}
+
+	// mu guards process lifecycle and the handshake cache. It is not held
+	// while a request's line is written (see sendCall), so Probe, Close and
+	// the read loop never wait for a stuck write. The handshake replay after a
+	// respawn is the exception: it writes with mu held, since nothing else may
+	// talk to a half-initialized child.
 	mu        sync.Mutex
 	cmd       *exec.Cmd
 	proc      *reaper // reaps cmd; the only way to kill its group
@@ -165,8 +175,8 @@ type Client struct {
 	lastSpawn time.Time
 	lastErr   error
 
-	// closing and live let Close end a stdin write that is blocked with mu
-	// held, which it could otherwise never get past (see writeLocked). Close
+	// closing and live let Close end a stdin write that is blocked, without
+	// waiting for it (see writeLine). Close
 	// sets closing and then reads live; a spawn stores live before any write
 	// checks closing. So either Close sees the child's stdin and closes it, or
 	// the write sees closing and is not attempted.
@@ -189,7 +199,7 @@ type liveStdin struct{ w io.Closer }
 // NewClient creates a client for one stdio server. The child process is
 // spawned lazily on first use.
 func NewClient(name string, cfg Config) *Client {
-	return &Client{name: name, cfg: cfg, pending: make(map[uint64]pendingCall)}
+	return &Client{name: name, cfg: cfg, wsem: make(chan struct{}, 1), pending: make(map[uint64]pendingCall)}
 }
 
 // Call forwards one JSON-RPC request (the body must carry an id) to the
@@ -215,7 +225,7 @@ func (c *Client) Call(ctx context.Context, body []byte) ([]byte, error) {
 	origID := req.ID
 	req.ID, _ = json.Marshal(id)
 
-	ch, err := c.sendCall(req, id)
+	ch, err := c.sendCall(ctx, req, id)
 	if err != nil {
 		return nil, err
 	}
@@ -264,38 +274,58 @@ func (c *Client) Notify(body []byte) error {
 	if err != nil {
 		return err
 	}
+	ctx := context.Background()
+	if err := c.lockWrite(ctx); err != nil {
+		return err
+	}
+	defer c.unlockWrite()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if msg.Method == mcp.MethodInitialized {
 		if c.initNote != nil {
+			c.mu.Unlock()
 			return nil
 		}
 		c.initNote = line
 	}
 	if err := c.ensureStartedLocked(); err != nil {
+		c.mu.Unlock()
 		return err
 	}
-	return c.writeLocked(line, c.requestTimeout())
+	stdin, proc, gen := c.stdin, c.proc, c.gen
+	c.mu.Unlock()
+	return c.write(ctx, stdin, proc, gen, line, c.requestTimeout())
 }
 
-// sendCall registers the pending reply slot and writes the request, both
-// under mu so the registration is tied to the process generation that
-// actually received the bytes.
-func (c *Client) sendCall(req wireMsg, id uint64) (chan callResult, error) {
+// sendCall registers the pending reply slot and writes the request. Both
+// happen under wsem, and the registration and the stdin it writes to are taken
+// together under mu, so the registration is tied to the process generation
+// that actually receives the bytes: only a spawn changes that, and a spawn
+// happens only under wsem. mu itself is released before the write.
+//
+// A caller whose ctx ends while it waits for wsem leaves without writing
+// anything. One whose ctx ends during its write stops the server (see
+// writeLine), which fails the other calls in flight to it.
+func (c *Client) sendCall(ctx context.Context, req wireMsg, id uint64) (chan callResult, error) {
 	line, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
+	if err := c.lockWrite(ctx); err != nil {
+		return nil, err
+	}
+	defer c.unlockWrite()
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err := c.ensureStartedLocked(); err != nil {
+		c.mu.Unlock()
 		return nil, err
 	}
 	ch := make(chan callResult, 1)
 	c.pmu.Lock()
 	c.pending[id] = pendingCall{gen: c.gen, ch: ch}
 	c.pmu.Unlock()
-	if err := c.writeLocked(line, c.requestTimeout()); err != nil {
+	stdin, proc, gen := c.stdin, c.proc, c.gen
+	c.mu.Unlock()
+	if err := c.write(ctx, stdin, proc, gen, line, c.requestTimeout()); err != nil {
 		c.pmu.Lock()
 		delete(c.pending, id)
 		c.pmu.Unlock()
@@ -303,6 +333,22 @@ func (c *Client) sendCall(req wireMsg, id uint64) (chan callResult, error) {
 	}
 	return ch, nil
 }
+
+// lockWrite takes wsem, or gives up when ctx ends first. A ctx that has
+// already ended does not try, so it neither starts the child nor writes.
+func (c *Client) lockWrite(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case c.wsem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) unlockWrite() { <-c.wsem }
 
 func (c *Client) requestTimeout() time.Duration {
 	if c.cfg.RequestTimeout > 0 {
@@ -312,52 +358,114 @@ func (c *Client) requestTimeout() time.Duration {
 }
 
 // writeChunk is how much of a line is written to the child's stdin at a time,
-// so that progress can be told apart from a stall (see writeLocked).
+// so that progress can be told apart from a stall (see writeLine).
 const writeChunk = 16 << 10
 
-// writeLocked writes one line to the child's stdin. A child that has stopped
-// reading its stdin blocks the write once the pipe is full, and mu is held
-// here, so a stalled write is bounded: the line goes out in chunks of
-// writeChunk, and if the child does not take a further chunk within stall, it
-// is killed and its stdin closed, which ends the write. Progress is counted in
-// whole chunks, so a child that drains less than writeChunk per stall is killed
-// too; one that reads slowly but keeps to that rate is left alone however long
-// the whole line takes. The kill is needed because part of the line may
-// already be in the pipe and the stream is then no longer usable; a later
-// call respawns the child. Closing stdin covers a descendant that still holds
-// the read end after the kill.
+// Outcomes of one writeLine, set once: whichever comes first of the write
+// finishing, the stall watchdog and the caller's ctx wins.
+const (
+	writeRunning int32 = iota
+	writeDone
+	writeStalled
+	writeCancelled
+)
+
+// testHookWriteFinished, when set by a test, runs after writeLine has marked
+// a write finished and before it disarms the watchdog and ctx.
+var testHookWriteFinished func()
+
+// writeLine writes one line to the child's stdin. A child that has stopped
+// reading its stdin blocks the write once the pipe is full, so a stalled write
+// is bounded: the line goes out in chunks of writeChunk, and if the child does
+// not take a further chunk within stall, it is killed and its stdin closed,
+// which ends the write. Progress is counted in whole chunks, so a child that
+// drains less than writeChunk per stall is killed too; one that reads slowly
+// but keeps to that rate is left alone however long the whole line takes.
+//
+// The same happens at once when ctx ends before the write has finished. The
+// kill is needed because part of the line may already be in the pipe and the
+// stream is then no longer usable; a later call respawns the child. Closing
+// stdin covers a descendant that still holds the read end after the kill.
+//
+// The caller holds wsem, so no other line is written meanwhile. mu need not be
+// held: stdin and proc belong to one child, and writing to one that has since
+// exited just fails.
+//
+// stopped reports that the child was killed here. A cancel that lands in the
+// instant between the last chunk going out and the write being marked finished
+// still stops the child, though it had the whole line.
+func writeLine(ctx context.Context, stdin io.WriteCloser, proc *reaper, line []byte, stall time.Duration) (stopped bool, err error) {
+	var state atomic.Int32
+	stop := func(to int32) {
+		if state.CompareAndSwap(writeRunning, to) {
+			proc.killGroup()
+			_ = stdin.Close()
+		}
+	}
+	watchdog := time.AfterFunc(stall, func() { stop(writeStalled) })
+	defer watchdog.Stop()
+	defer context.AfterFunc(ctx, func() { stop(writeCancelled) })()
+	for buf := append(line, '\n'); len(buf) > 0 && err == nil && state.Load() == writeRunning; {
+		var n int
+		n, err = stdin.Write(buf[:min(len(buf), writeChunk)])
+		buf = buf[n:]
+		if state.Load() == writeRunning {
+			watchdog.Reset(stall)
+		}
+	}
+	// Claim the outcome. If a stop got there first the child is gone, whatever
+	// Write returned; if it fired just after the last chunk went through, the
+	// child had in fact taken everything, but the call has failed all the same.
+	state.CompareAndSwap(writeRunning, writeDone)
+	if testHookWriteFinished != nil {
+		testHookWriteFinished()
+	}
+	switch state.Load() {
+	case writeStalled:
+		return true, fmt.Errorf("the server took no further %d KiB of input from its stdin within %s and was stopped", writeChunk>>10, stall)
+	case writeCancelled:
+		return true, fmt.Errorf("the request was cancelled while it was being written, and the server, left with part of it, was stopped: %w", ctx.Err())
+	}
+	return false, err
+}
+
+// write runs writeLine for a request written without mu, and records a failure
+// as the server's last error if that server is still the current one. When
+// writeLine stopped the server, it is also marked as not running here, before
+// wsem is released: the next call queued on wsem then starts a fresh server (or
+// reports this error during the respawn backoff) instead of writing to the
+// stopped one's closed stdin before the read loop has noticed the exit.
+func (c *Client) write(ctx context.Context, stdin io.WriteCloser, proc *reaper, gen uint64, line []byte, stall time.Duration) error {
+	if c.closing.Load() {
+		return errors.New("stdio client closed")
+	}
+	// A ctx that ended while the child was being started (and its handshake
+	// replayed) has nothing written yet: leave the child alone.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if stopped, err := writeLine(ctx, stdin, proc, line, stall); err != nil {
+		c.mu.Lock()
+		if c.gen == gen {
+			c.lastErr = err
+			if stopped {
+				c.running = false
+				c.stdin = nil
+			}
+		}
+		c.mu.Unlock()
+		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
+	}
+	return nil
+}
+
+// writeLocked writes to the current child with mu held; only the handshake
+// replay uses it.
 func (c *Client) writeLocked(line []byte, stall time.Duration) error {
 	if c.closing.Load() {
 		return errors.New("stdio client closed")
 	}
-	stdin, proc := c.stdin, c.proc
-	// fired makes the kill happen once: Reset on a timer that has just fired
-	// would arm it again.
-	var fired atomic.Bool
-	watchdog := time.AfterFunc(stall, func() {
-		if !fired.CompareAndSwap(false, true) {
-			return
-		}
-		proc.killGroup()
-		_ = stdin.Close()
-	})
-	var err error
-	for buf := append(line, '\n'); len(buf) > 0 && err == nil && !fired.Load(); {
-		var n int
-		n, err = stdin.Write(buf[:min(len(buf), writeChunk)])
-		buf = buf[n:]
-		if !fired.Load() {
-			watchdog.Reset(stall)
-		}
-	}
-	if !watchdog.Stop() || fired.Load() {
-		// The watchdog fired, so the child is gone whatever Write returned.
-		// If it fired just after the last chunk went through, the child had in
-		// fact taken everything; the message is then slightly off, but the
-		// call has failed all the same.
-		err = fmt.Errorf("the server took no further %d KiB of input from its stdin within %s and was stopped", writeChunk>>10, stall)
-	}
-	if err != nil {
+	if _, err := writeLine(context.Background(), c.stdin, c.proc, line, stall); err != nil {
 		c.lastErr = err
 		return fmt.Errorf("writing to %q: %w", c.cfg.Command, err)
 	}
@@ -566,7 +674,9 @@ func (c *Client) readLoop(proc *reaper, stdoutFile *os.File, gen uint64, exited 
 	finishStderr(stderr, drained)
 
 	c.mu.Lock()
-	if c.cmd == cmd {
+	// A child that a write already stopped (see write) keeps the error that
+	// says why, rather than "signal: killed".
+	if c.cmd == cmd && c.running {
 		c.running = false
 		c.stdin = nil
 		if err != nil {
@@ -769,8 +879,8 @@ func (c *Client) Probe(context.Context) error {
 // child is still unreaped, see reaper), so grandchildren do not outlive the
 // gateway. Elsewhere only the child is killed. Either way a grandchild holding
 // the child's pipes cannot stall Close, and neither can a write that is blocked
-// on a child that stopped reading its stdin: closing stdin here, before taking
-// mu, ends that write so its holder releases mu.
+// on a child that stopped reading its stdin: closing stdin here ends that write
+// at once (a handshake replay blocked that way holds mu, so this comes first).
 func (c *Client) Close() error {
 	c.closing.Store(true)
 	if l := c.live.Load(); l != nil {

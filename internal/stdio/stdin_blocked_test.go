@@ -2,8 +2,10 @@ package stdio
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -141,4 +143,299 @@ func TestSlowButSteadyReaderIsNotKilled(t *testing.T) {
 		t.Fatalf("write took %s, not longer than request_timeout %s: the test proves nothing", elapsed, cfg.RequestTimeout)
 	}
 	t.Logf("write and reply took %s with request_timeout %s", elapsed, cfg.RequestTimeout)
+}
+
+// genRunning reads the child's generation and whether it is running.
+func genRunning(c *Client) (uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen, c.running
+}
+
+// A caller whose context ends while its write is stuck gets its answer at
+// once, not after request_timeout, and the half-written server is stopped
+// like the stall watchdog stops it (issue #188).
+func TestContextEndsStuckWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc, func())
+		want error
+	}{
+		{"cancel", func() (context.Context, context.CancelFunc, func()) {
+			ctx, cancel := context.WithCancel(context.Background())
+			return ctx, cancel, cancel
+		}, context.Canceled},
+		{"deadline", func() (context.Context, context.CancelFunc, func()) {
+			// Long enough to be still running once the write is stuck.
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			return ctx, cancel, func() {}
+		}, context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := deafClient(t, time.Minute)
+			gen, _ := genRunning(c)
+			ctx, cancel, end := tc.ctx()
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { _, err := c.Call(ctx, bigCall()); done <- err }()
+			waitPending(t, c)
+			end()
+			// request_timeout is a minute; 10s is far above the real time
+			// (milliseconds) and far below the minute.
+			select {
+			case err := <-done:
+				if !errors.Is(err, tc.want) {
+					t.Errorf("Call error = %v, want %v", err, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("stuck write ignored the caller's context")
+			}
+			// The server took part of the line, so it must have been stopped:
+			// the next call runs on a fresh one.
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel2()
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := c.Call(ctx2, []byte(`{"jsonrpc":"2.0","id":9,"method":"test/initCount"}`)); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("client did not recover after the half-written server was stopped")
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if g, _ := genRunning(c); g == gen {
+				t.Errorf("server generation still %d: the half-written server was not replaced", g)
+			}
+		})
+	}
+}
+
+// Probe (and so /health) answers at once while a write is stuck, instead of
+// waiting for request_timeout (issue #188).
+func TestProbeDuringStuckWrite(t *testing.T) {
+	c := deafClient(t, time.Minute)
+	go func() { _, _ = c.Call(context.Background(), bigCall()) }()
+	waitPending(t, c)
+	done := make(chan error, 1)
+	go func() { done <- c.Probe(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("Probe = %v, want nil for a running server", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Probe waited behind a stuck write")
+	}
+}
+
+// A call queued behind a stuck write gives up when its own context ends, and
+// giving up does not stop the server: it wrote nothing (issue #188).
+func TestQueuedCallHonoursContext(t *testing.T) {
+	c := deafClient(t, time.Minute)
+	gen, _ := genRunning(c)
+	go func() { _, _ = c.Call(context.Background(), bigCall()) }()
+	waitPending(t, c)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"test/hang"}`))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("queued Call error = %v, want %v", err, context.DeadlineExceeded)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("queued Call ignored its context behind a stuck write")
+	}
+	if g, running := genRunning(c); g != gen || !running {
+		t.Errorf("after a queued call gave up: gen %d running %v, want gen %d running", g, running, gen)
+	}
+}
+
+// A context that has already ended sends nothing, so the server is neither
+// started nor stopped (issue #188).
+func TestEndedContextDoesNotStopServer(t *testing.T) {
+	cfg := helperConfig(t)
+	c := NewClient("ended", cfg)
+	t.Cleanup(func() { c.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"test/initCount"}`)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call with an ended context = %v, want %v", err, context.Canceled)
+	}
+	if g, running := genRunning(c); g != 0 || running {
+		t.Fatalf("gen %d running %v: a call with an ended context started the server", g, running)
+	}
+	initialize(t, c)
+	gen, _ := genRunning(c)
+	if _, err := c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"test/initCount"}`)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call with an ended context = %v, want %v", err, context.Canceled)
+	}
+	call(t, c, `{"jsonrpc":"2.0","id":4,"method":"test/initCount"}`)
+	if g, running := genRunning(c); g != gen || !running {
+		t.Errorf("gen %d running %v, want gen %d running: an unsent call stopped the server", g, running, gen)
+	}
+}
+
+// A context that ends while the server is being restarted (its handshake
+// replayed) has written nothing, so the fresh server is left running
+// (issue #188).
+func TestContextEndingDuringRespawnKeepsServer(t *testing.T) {
+	cfg := helperConfig(t)
+	cfg.Env["MCPX_STDIO_SLOW_INIT"] = "1s"
+	c := NewClient("respawn", cfg)
+	t.Cleanup(func() { c.Close() })
+	initialize(t, c)
+	gen, _ := genRunning(c)
+	_, _ = c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"test/crash"}`))
+	time.Sleep(respawnBackoff + 200*time.Millisecond)
+
+	// The replay takes 1s, five times this deadline. The call would make the
+	// server exit if it were written, so a server still running afterwards
+	// shows that nothing was.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"test/crash"}`)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Call = %v, want %v", err, context.DeadlineExceeded)
+	}
+	respawned, _ := genRunning(c)
+	if respawned != gen+1 {
+		t.Fatalf("gen %d after the call, want %d (one respawn)", respawned, gen+1)
+	}
+	call(t, c, `{"jsonrpc":"2.0","id":4,"method":"test/initCount"}`)
+	if g, running := genRunning(c); g != respawned || !running {
+		t.Errorf("gen %d running %v, want gen %d running: a call that wrote nothing stopped the fresh server", g, running, respawned)
+	}
+}
+
+// Cancelling a call whose request was written whole, while it waits for the
+// reply, leaves the server running: its input stream is intact (issue #188).
+func TestCancelAfterWriteKeepsServer(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	gen, _ := genRunning(c)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"test/hang"}`))
+		done <- err
+	}()
+	waitPending(t, c)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Call = %v, want %v", err, context.Canceled)
+	}
+	time.Sleep(100 * time.Millisecond) // room for a wrong kill to land
+	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/initCount"}`)
+	if g, running := genRunning(c); g != gen || !running {
+		t.Errorf("gen %d running %v, want gen %d running: cancelling a written call stopped the server", g, running, gen)
+	}
+}
+
+// A request queued behind a write that ended with the server being stopped is
+// written to a fresh server, once, instead of failing on the dead one's closed
+// stdin. This holds whether the stuck write's caller left or the write stalled
+// (review of #236).
+func TestQueuedCallAfterStoppedWriteGetsFreshServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		cancel  bool
+	}{
+		{"cancel", time.Minute, true},
+		{"stall", 1500 * time.Millisecond, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := deafClient(t, tc.timeout)
+			gen, _ := genRunning(c)
+			// Past the respawn backoff, so the queued call may start a new
+			// server as soon as the old one is stopped.
+			time.Sleep(respawnBackoff + 100*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() { _, _ = c.Call(ctx, bigCall()) }()
+			waitPending(t, c)
+			done := make(chan error, 1)
+			go func() {
+				qctx, qcancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer qcancel()
+				_, err := c.Call(qctx, []byte(`{"jsonrpc":"2.0","id":8,"method":"test/initCount"}`))
+				done <- err
+			}()
+			time.Sleep(100 * time.Millisecond) // the queued call waits for the write lock
+			if tc.cancel {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("queued call, made once, failed: %v", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("queued call hung")
+			}
+			if g, running := genRunning(c); g != gen+1 || !running {
+				t.Errorf("gen %d running %v, want gen %d running", g, running, gen+1)
+			}
+		})
+	}
+}
+
+// Within the respawn backoff the queued call cannot start a new server; it
+// fails with why the old one was stopped, and /health keeps that reason after
+// the old process has been reaped (review of #236).
+func TestQueuedCallInBackoffGetsRealCause(t *testing.T) {
+	c := deafClient(t, time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _, _ = c.Call(ctx, bigCall()) }()
+	waitPending(t, c)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Call(context.Background(), []byte(`{"jsonrpc":"2.0","id":8,"method":"test/initCount"}`))
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	const cause = "cancelled while it was being written"
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), cause) {
+			t.Fatalf("queued call error = %v, want one that says %q", err, cause)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("queued call hung")
+	}
+	time.Sleep(500 * time.Millisecond) // the read loop has reaped the old process
+	if err := c.Probe(context.Background()); err == nil || !strings.Contains(err.Error(), cause) {
+		t.Errorf("Probe = %v, want an error that says %q", err, cause)
+	}
+}
+
+// A cancel that lands after the last chunk is written and the write has been
+// marked finished does not stop the server (review of #236).
+func TestCancelJustAfterLastChunkKeepsServer(t *testing.T) {
+	c := helperClient(t)
+	initialize(t, c)
+	gen, _ := genRunning(c)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	testHookWriteFinished = func() {
+		once.Do(func() {
+			cancel()
+			time.Sleep(100 * time.Millisecond) // room for the cancel's stop to run
+		})
+	}
+	t.Cleanup(func() { testHookWriteFinished = nil })
+	_, _ = c.Call(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"test/initCount"}`))
+	testHookWriteFinished = nil
+	call(t, c, `{"jsonrpc":"2.0","id":3,"method":"test/initCount"}`)
+	if g, running := genRunning(c); g != gen || !running {
+		t.Errorf("gen %d running %v, want gen %d running: a cancel after the write finished stopped the server", g, running, gen)
+	}
 }

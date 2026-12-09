@@ -60,6 +60,9 @@ func helperMain() {
 		switch msg.Method {
 		case "initialize":
 			initCount++
+			if d, err := time.ParseDuration(os.Getenv("MCPX_STDIO_SLOW_INIT")); err == nil {
+				time.Sleep(d)
+			}
 			reply(map[string]any{"protocolVersion": "2024-11-05", "serverInfo": map[string]any{"name": "helper"}})
 		case "notifications/initialized":
 			notifyCount++
