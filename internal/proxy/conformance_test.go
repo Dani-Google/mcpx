@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -51,6 +52,7 @@ var knownCodes = map[policy.Code]string{
 	policy.CodeInvalidID:            "invalid_id",
 	policy.CodeAmbiguousParams:      "ambiguous_params",
 	policy.CodeInvalidToolCall:      "invalid_tool_call",
+	policy.CodeHeaderMismatch:       "header_mismatch",
 	policy.CodeRequestTooLarge:      "request_too_large",
 }
 
@@ -74,6 +76,16 @@ type vectorRequest struct {
 	Body       *string `yaml:"body"`
 	BodyHex    *string `yaml:"body_hex"`
 	BodyBase64 *string `yaml:"body_base64"`
+	// Headers are request headers the decision depends on, name -> value.
+	Headers map[string]string `yaml:"headers"`
+}
+
+func (r vectorRequest) header() http.Header {
+	h := http.Header{}
+	for k, v := range r.Headers {
+		h.Set(k, v)
+	}
+	return h
 }
 
 type vectorExpect struct {
@@ -214,7 +226,11 @@ func runVector(t *testing.T, c vectorCase, body []byte) {
 	var gotDecision string
 	var gotCode policy.Code
 	var gotRPC int
-	req, rej := screen(body, eng.Configured(vectorServerName, c.Client), c.Inspection)
+	h := c.Request.header()
+	req, rej := screen(body, eng.Configured(vectorServerName, c.Client) || checksMCPHeaders(h), c.Inspection)
+	if rej == nil {
+		rej = screenHeaders(h, body, req)
+	}
 	switch {
 	case rej != nil:
 		gotDecision, gotCode, gotRPC = "reject", rej.code, rej.rpcCode

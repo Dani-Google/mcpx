@@ -20,6 +20,7 @@ One YAML file per area. Each file holds a top-level `cases:` list.
 | `utf8.yaml` | invalid UTF-8, byte order mark |
 | `batch.yaml` | JSON-RPC batches |
 | `failclosed.yaml` | the fail-closed parsing rules (#50): whitespace classes, trailing data, wrong types, unreadable `tools/call` params, strict mode |
+| `headers.yaml` | `Mcp-Method` and `Mcp-Name` request headers compared with the body (#91) |
 | `empty.yaml` | no policy and empty policy |
 | `clients.yaml` | per-client overrides |
 
@@ -59,6 +60,12 @@ Set exactly one of:
 
 The body is passed to the engine untouched: no trimming, no re-encoding.
 
+### Request headers
+
+`request.headers` is optional: a map of header name to value, as received.
+Names are case-insensitive, values are not. Only `headers.yaml` uses it; a case
+without it has none of the headers in step 3 below.
+
 ### Expected result
 
 `expect.decision` is one of:
@@ -81,15 +88,25 @@ An implementation passes a case when decision, code and (for `reject`)
 
 1. If inspection is on, the body is parsed strictly. Otherwise, if the server
    or the calling client has an effective policy, the body is screened by the
-   narrower policy-mode checks. With neither, nothing is checked.
+   narrower policy-mode checks, and so it is when the request has an
+   `Mcp-Method` or `Mcp-Name` header, or an `MCP-Protocol-Version` that
+   requires them (step 3). With none of these, nothing is checked.
 2. For a `tools/call`, params with duplicate or case-variant `name` or
    `arguments` keys, or a duplicate key at any depth, are rejected (this runs
    even with no policy). With a policy or inspection, params that do not parse
    or have an empty name are rejected.
-3. The server policy and then the client override (if any) are evaluated.
+3. `Mcp-Method` must equal `method`, and `Mcp-Name` must equal `params.name`
+   (`tools/call`, `prompts/get`) or `params.uri` (`resources/read`); on other
+   methods `Mcp-Name` is ignored. An `Mcp-Name` of the form `=?base64?...?=` is
+   decoded first (standard Base64 with padding). A missing header is fine,
+   unless `MCP-Protocol-Version` is a date of `2026-07-28` or later and the
+   message has an `id`. A name spelled with underscores (`Mcp_Name`) counts as
+   the same header when values are compared, not when a header is required.
+   This runs even with no policy.
+4. The server policy and then the client override (if any) are evaluated.
    Order inside one policy: `read_only`, `deny_tools`, `allow_tools`, then
    argument rules. Both policies must allow; the first denial is reported.
-4. A body that is not an MCP request (no `method` key, such as `{}`, `null`, an
+5. A body that is not an MCP request (no `method` key, such as `{}`, `null`, an
    empty body) passes through as `allow`. A `method` key that is not a
    non-empty string is `invalid_message`.
 
@@ -124,6 +141,7 @@ Decision `reject`:
 | `invalid_id` | `id` is null, or is not a string or number, or is a number that fails any of these: at most 64 raw characters, exponent between -400 and 400, a finite float64, parses exactly as a rational number (Go `big.Rat`); strings are always fine | -32600 |
 | `ambiguous_params` | `tools/call` params with duplicate or case-variant `name` or `arguments`, or a duplicate key at any depth | -32602 |
 | `invalid_tool_call` | `tools/call` params missing, wrong-typed, or with an empty or missing `name` | -32602 |
+| `header_mismatch` | `Mcp-Method` or `Mcp-Name` differs from the body, cannot be decoded, or is missing although the declared protocol version requires it | -32020 |
 
 One more code has no vector, because a vector cannot carry a body that large: `request_too_large`. The gateway answers HTTP 413 with JSON-RPC error `-32600` (id `null`) when a request body is over `limits.max_request_bytes` (default 4 MiB; exactly the limit is allowed). It is covered by Go tests in `internal/proxy/requestlimit_test.go`.
 

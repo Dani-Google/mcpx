@@ -75,6 +75,10 @@ const (
 	CodeAmbiguousParams Code = "ambiguous_params"
 	// CodeInvalidToolCall: tools/call params are missing, wrong-typed, or have an empty name.
 	CodeInvalidToolCall Code = "invalid_tool_call"
+	// CodeHeaderMismatch: the Mcp-Method or Mcp-Name header does not match the
+	// body, cannot be decoded, or is missing although the client declares a
+	// protocol version that requires it.
+	CodeHeaderMismatch Code = "header_mismatch"
 )
 
 // CodeRequestTooLarge: the request body is larger than limits.max_request_bytes.

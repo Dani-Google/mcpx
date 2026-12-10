@@ -1,0 +1,177 @@
+# Conformance vectors: headers. See README.md for the format.
+cases:
+  - id: header-match
+    description: "Headers that repeat the body are accepted."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: allow}
+  - id: header-match-still-denied
+    description: "Matching headers do not change the policy decision."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/call", "Mcp-Name": "rm"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: deny, code: tool_denied}
+  - id: header-name-mismatch
+    description: "A harmless Mcp-Name over a call to another tool is refused, before policy."
+    policy: {"deny_tools": ["rm"]}
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/call", "Mcp-Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-name-mismatch-no-policy
+    description: "A mismatch is refused without a policy too."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-name-case
+    description: "Header values are case-sensitive."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "LS"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-method-mismatch
+    description: "Mcp-Method must be the body's method."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/list"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-method-mismatch-notification
+    description: "A header that is present is compared on a notification too."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/list"}
+      body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-method-without-body-method
+    description: "Mcp-Method over a body that names no method is refused."
+    request:
+      headers: {"Mcp-Method": "tools/list"}
+      body: "{}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-encoded-name
+    description: "A Base64-encoded Mcp-Name (café) is decoded before it is compared."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?Y2Fmw6k=?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"café\"}}"
+    expect: {decision: allow}
+  - id: header-encoded-name-mismatch
+    description: "An encoded Mcp-Name (ls) that names another tool is refused."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?bHM=?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-encoded-name-invalid
+    description: "An Mcp-Name that is not valid Base64 between the markers is refused."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?***?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-encoded-name-not-literal
+    description: "The markers always mean encoded, even when the tool name is the same text."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?bHM=?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"=?base64?bHM=?=\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-prompt-name
+    description: "Mcp-Name mirrors params.name on prompts/get."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "other"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{\"name\":\"greet\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-resource-uri
+    description: "Mcp-Name mirrors params.uri on resources/read."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "resources/read", "Mcp-Name": "file:///a"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"file:///a\"}}"
+    expect: {decision: allow}
+  - id: header-resource-uri-mismatch
+    description: "An Mcp-Name that is not params.uri on resources/read is refused."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "resources/read", "Mcp-Name": "file:///a"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/read\",\"params\":{\"uri\":\"file:///b\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-name-other-method
+    description: "Mcp-Name has no meaning on other methods and is ignored there."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/list", "Mcp-Name": "x"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"
+    expect: {decision: allow}
+  - id: header-missing-old-version
+    description: "Older protocol versions do not send the headers."
+    both_modes: true
+    request:
+      headers: {"MCP-Protocol-Version": "2025-11-25"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: allow}
+  - id: header-method-missing-new-version
+    description: "From 2026-07-28 on, a request without Mcp-Method is refused."
+    both_modes: true
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28", "Mcp-Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-name-missing-new-version
+    description: "From 2026-07-28 on, a tools/call without Mcp-Name is refused."
+    both_modes: true
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}
+  - id: header-missing-notification
+    description: "The spec does not define the headers of notifications, so a missing one is accepted."
+    both_modes: true
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28"}
+      body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+    expect: {decision: allow}
+  - id: header-ambiguous-body-no-policy
+    description: "With a header to compare, the body is read strictly even without a policy."
+    both_modes: true
+    request:
+      headers: {"Mcp-Method": "tools/call", "Mcp-Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: ambiguous_keys, rpc_code: -32600}
+  - id: header-required-batch
+    description: "A batch can't be used to leave out headers that the declared version requires."
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28"}
+      body: "[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}]"
+    expect: {decision: reject, code: batch_unsupported, rpc_code: -32600}
+  - id: header-required-null-id
+    description: "Neither can a null id, which would otherwise look like a notification."
+    request:
+      headers: {"MCP-Protocol-Version": "2026-07-28"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\"}}"
+    expect: {decision: reject, code: invalid_id, rpc_code: -32600}
+  - id: header-name-replacement-character
+    description: "U+FFFD in a name is a character like any other."
+    both_modes: true
+    request:
+      headers: {"Mcp-Name": "=?base64?77+9?="}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"\uFFFD\"}}"
+    expect: {decision: allow}
+  - id: header-underscore-name
+    description: "Mcp_Name is compared like Mcp-Name: some servers read both as one."
+    both_modes: true
+    request:
+      headers: {"Mcp_Name": "ls"}
+      body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"rm\"}}"
+    expect: {decision: reject, code: header_mismatch, rpc_code: -32020}

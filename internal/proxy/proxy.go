@@ -421,7 +421,15 @@ func (g *Gateway) handleMCP(w http.ResponseWriter, r *http.Request) {
 		g.audit.Log(entry)
 		writeRawRPCError(w, http.StatusBadRequest, safeRPCID(body), code, reason)
 	}
-	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil, g.inspect)
+	mreq, rej := screen(body, g.policy.Configured(sn, client) || g.dlp != nil || checksMCPHeaders(r.Header), g.inspect)
+	if rej == nil {
+		rej = screenHeaders(r.Header, body, mreq)
+		if rej != nil && mreq != nil {
+			if tc, _ := mcp.ParseToolCall(mreq); tc != nil {
+				entry.Tool = tc.Name
+			}
+		}
+	}
 	if rej != nil {
 		reject(rej.method, rej.reason, rej.rpcCode)
 		return

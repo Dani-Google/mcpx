@@ -32,6 +32,18 @@ Request bodies must be exactly one strictly parsed JSON-RPC message. These are r
 
 `tools/call` params with duplicate or case-variant `name` or `arguments` keys, or a duplicate key at any depth inside params, are rejected with `400` always, with or without inspection or a policy.
 
+### Request headers
+
+MCP `2026-07-28` has clients repeat the method in an `Mcp-Method` header and the tool, prompt or resource in `Mcp-Name`, so that proxies can route without reading the body. mcpx always decides on the body, and compares the headers with it on every request, with or without a policy:
+
+- `Mcp-Method` must equal `method`. `Mcp-Name` must equal `params.name` for `tools/call` and `prompts/get`, or `params.uri` for `resources/read`. On other methods `Mcp-Name` is ignored. Values are case-sensitive.
+- An `Mcp-Name` of the form `=?base64?...?=` is decoded first.
+- On a mismatch, or a value that can't be decoded, the request gets `400` with JSON-RPC error code `-32020` and an audit entry. It never reaches the server.
+- A missing header is accepted, so older clients keep working. The exception is a request (a message with an `id`) whose `MCP-Protocol-Version` header is `2026-07-28` or later: that version requires the headers. It does not say whether notifications need them, so there a missing one is accepted.
+- If a header is repeated, or also sent with underscores (`Mcp_Name`), every value must match.
+
+When either header is present or required, the body is also parsed as strictly as it is with a policy, so a body that could be read in two ways is refused. `Mcp-Param-*` headers are passed on and not compared.
+
 ## Timeouts
 
 `request_timeout` is set per server and says how long the gateway waits for that server's reply to one request. Unset or `0` means `30s`; a negative value is a config error. A reload applies a changed value to the next request.
