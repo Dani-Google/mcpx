@@ -139,7 +139,9 @@ func TestReloadWarnsOnIgnoredAuthBlock(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			// A config with no auth block has nothing to warn about.
-			rl.apply(initial)
+			if err := rl.apply(initial); err != nil {
+				t.Fatal(err)
+			}
 			if strings.Contains(buf.String(), authIgnoredText) {
 				t.Fatalf("warning without an auth block:\n%s", buf.String())
 			}

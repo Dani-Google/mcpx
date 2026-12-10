@@ -164,7 +164,6 @@ func main() {
 		lastApplied:    cfg.LoadStarted(),
 		authWasOn:      authOn(cfg),
 	}
-	reload := rl.apply
 
 	// Build HTTP server against the reloadable wrapper.
 	// Every request's context comes from requestsCtx, so a shutdown can end
@@ -203,10 +202,7 @@ func main() {
 	// Optional file-watch reload (opt-in via -watch).
 	if *watchFlag {
 		go config.Watch(watchCtx, *configPath, *watchInterval,
-			func(c *config.Config) error {
-				reload(c)
-				return nil
-			},
+			rl.apply,
 			func(err error) {
 				slog.Error("config watch reload failed, keeping previous config", "error", err)
 			},
@@ -292,22 +288,28 @@ func stdioNotServed(context.Context) error {
 	return errors.New("gateway misconfigured: this server is not being served")
 }
 
-// buildHandler constructs the full mux (MCP routes + health + metrics +
-// servers listing) wrapped in the middleware chain derived from cfg.
-// It is called once at startup and again on every hot-reload.
+// buildGateway builds the audit logger and the MCP gateway of cfg. It is the
+// only step of building a handler that can fail. On an error the logger is
+// closed again (a new audit file may be left behind, empty) and the shared
+// stdio children are left alone.
 //
-// The metrics collector is passed in so that counters survive reloads.
-// The returned audit logger is owned by the caller, which must Close it
-// when the handler is retired (reload swap or shutdown).
-func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
-	mc.SetServersRegistered(int64(len(cfg.Servers)))
+// Policy enforcement and audit logging live inside the gateway: they need the
+// parsed MCP message (server, method, tool), which the proxy already extracts
+// when routing. The remaining concerns (auth, rate limiting, metrics, CORS)
+// are HTTP-level and wrap the gateway in assembleHandler.
+func buildGateway(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (*proxy.Gateway, *audit.Logger, error) {
+	al := newAuditLogger(cfg)
+	gw, err := proxy.New(cfg, policy.New(cfg.Servers, cfg.Clients), al, ts, bm, sm, mc, cs)
+	if err != nil {
+		_ = al.Close()
+		return nil, nil, err
+	}
+	return gw, al, nil
+}
 
-	// Policy enforcement and audit logging live inside the gateway: they
-	// need the parsed MCP message (server, method, tool), which the proxy
-	// already extracts when routing. The remaining concerns (auth, rate
-	// limiting, metrics, CORS) are HTTP-level and wrap the gateway.
-	pe := policy.New(cfg.Servers, cfg.Clients)
-
+// newAuditLogger returns the audit logger of cfg, or a disabled one when it
+// can't be opened.
+func newAuditLogger(cfg *config.Config) *audit.Logger {
 	auditCfg := config.AuditConfig{}
 	if cfg.Audit != nil {
 		auditCfg = *cfg.Audit
@@ -317,11 +319,32 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		slog.Error("failed to initialize audit logger, continuing without audit", "error", err)
 		al, _ = audit.New(config.AuditConfig{})
 	}
+	return al
+}
 
-	gw, err := proxy.New(cfg, pe, al, ts, bm, sm, mc, cs)
+// buildHandler builds the handler the process starts with. When the gateway
+// can't be built there is no earlier config to fall back on, so /mcp/ answers
+// 503 until a good reload. A reload keeps the running config instead (see
+// reloader.apply).
+//
+// The returned audit logger is owned by the caller, which must Close it
+// when the handler is retired (reload swap or shutdown).
+func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
+	gw, al, err := buildGateway(cfg, mc, ts, bm, sm, cs)
 	if err != nil {
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
+		al = newAuditLogger(cfg)
 	}
+	return assembleHandler(cfg, gw, al, mc), al
+}
+
+// assembleHandler constructs the full mux (MCP routes + health + metrics +
+// servers listing) around gw, wrapped in the middleware chain derived from
+// cfg. gw is nil when the gateway could not be built.
+//
+// The metrics collector is passed in so that counters survive reloads.
+func assembleHandler(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector) http.Handler {
+	mc.SetServersRegistered(int64(len(cfg.Servers)))
 
 	// Build the health checker after the gateway: a stdio server is probed
 	// through the gateway's own client.
@@ -506,7 +529,7 @@ func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store
 		refused(r, hostRejectReason(host))
 	}, mux)
 
-	return middleware.RequestID(guarded), al
+	return middleware.RequestID(guarded)
 }
 
 // originRejectReason is the audit reason for a request refused because of its
@@ -819,18 +842,24 @@ func (r *reloader) loadAndApply(path string) error {
 	if err != nil {
 		return err
 	}
-	r.apply(newCfg)
-	return nil
+	return r.apply(newCfg)
 }
 
 // apply applies a freshly loaded config by rebuilding the handler chain and
-// atomically swapping it.
-func (r *reloader) apply(newCfg *config.Config) {
+// atomically swapping it. When the gateway can't be built (a ca_file that was
+// deleted after the config loaded, say) it returns the error and the running
+// config keeps serving, like for a config that fails to load: everything that
+// changes shared state comes after the build.
+func (r *reloader) apply(newCfg *config.Config) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if newCfg.LoadStarted().Before(r.lastApplied) {
 		slog.Warn("dropping stale config reload; a newer load was already applied")
-		return
+		return nil
+	}
+	gw, newAudit, err := buildGateway(newCfg, r.mc, r.ts, r.bm, r.sm, r.cs)
+	if err != nil {
+		return fmt.Errorf("building gateway: %w", err)
 	}
 	r.lastApplied = newCfg.LoadStarted()
 	authNow := authOn(newCfg)
@@ -864,8 +893,7 @@ func (r *reloader) apply(newCfg *config.Config) {
 	if w := authIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)
 	}
-	h, newAudit := buildHandler(newCfg, r.mc, r.ts, r.bm, r.sm, r.cs)
-	r.handler.swap(h)
+	r.handler.swap(assembleHandler(newCfg, gw, newAudit, r.mc))
 	// Stop child processes for stdio servers dropped from the config.
 	active := make(map[string]bool)
 	for _, s := range newCfg.Servers {
@@ -891,6 +919,7 @@ func (r *reloader) apply(newCfg *config.Config) {
 		"rate_limit", newCfg.RateLimit != nil && newCfg.RateLimit.Enabled,
 		"audit", newCfg.Audit != nil && newCfg.Audit.Enabled,
 	)
+	return nil
 }
 
 // closeAudit closes the live audit logger at shutdown.

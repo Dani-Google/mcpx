@@ -7,8 +7,9 @@ import (
 )
 
 // ReloadFunc is invoked with a freshly loaded, validated config
-// whenever the watched file changes. If it returns an error, the
-// watcher logs it (via the caller's onError) and keeps watching.
+// whenever the watched file changes. If it returns an error, the config
+// was not applied: the watcher reports it through the caller's onError
+// and tries the file again later, as it does after a load error.
 type ReloadFunc func(*Config) error
 
 const defaultWatchInterval = 2 * time.Second
@@ -23,10 +24,10 @@ const defaultWatchInterval = 2 * time.Second
 // Polling is used (instead of fsnotify) to preserve mcpx's zero-dependency
 // promise. The default interval is 2 seconds when interval <= 0.
 //
-// Watch blocks until ctx is cancelled. Load errors are reported via
-// onError but do not stop the watcher — a broken config should not
-// take down a running gateway.
-// Retries back off up to 5 minutes; a new edit is tried once it settles.
+// Watch blocks until ctx is cancelled. Errors from loading or applying a
+// config are reported via onError but do not stop the watcher — a broken
+// config should not take down a running gateway. An error that repeats for the
+// same file is reported once. Retries back off up to 5 minutes; a new edit is tried once it settles.
 func Watch(ctx context.Context, path string, interval time.Duration, onReload ReloadFunc, onError func(error)) {
 	if interval <= 0 {
 		interval = defaultWatchInterval
@@ -62,6 +63,7 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 	settle := interval - interval/10 // allow for ticker jitter
 	var failedMod time.Time
 	var failedSize int64 = -1
+	var failedReason string
 	var nextRetry time.Time
 	var delay time.Duration
 	const maxDelay = 5 * time.Minute
@@ -107,26 +109,27 @@ func configPoller(path string, interval time.Duration, now func() time.Time, loa
 		if mod2, size2 := statSnapshot(path); !mod2.Equal(mod) || size2 != size {
 			return
 		}
+		// A config that loads but can't be applied is a failure like any
+		// other: the running config is still the old one, so try again.
+		if err == nil {
+			err = onReload(cfg)
+		}
 		if err != nil {
 			if sameFailure {
 				delay = min(2*delay, maxDelay)
 			} else {
 				delay = min(interval, maxDelay)
-				if onError != nil {
-					onError(err)
-				}
 			}
+			if onError != nil && (!sameFailure || err.Error() != failedReason) {
+				onError(err)
+			}
+			failedReason = err.Error()
 			nextRetry = start.Add(delay)
 			failedMod, failedSize = mod, size
 			return
 		}
 		lastMod, lastSize = mod, size
 		failedSize = -1
-		if err := onReload(cfg); err != nil {
-			if onError != nil {
-				onError(err)
-			}
-		}
 	}
 }
 
