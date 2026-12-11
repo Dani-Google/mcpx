@@ -86,3 +86,5 @@ audit:
 ```
 
 Entries are always JSON. Any `output` other than `file` writes to stdout. A file is opened in append mode with permissions `0644`.
+
+If the file can't be opened at startup, mcpx logs `failed to initialize audit logger, continuing without audit` and serves requests without an audit log, so check the startup log. On a reload it is an error instead: the reload is rejected, and the running config and its audit log stay in use. This also holds when mcpx started without its audit log: every reload is rejected until the file can be opened or the `audit` settings change.

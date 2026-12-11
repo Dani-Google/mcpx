@@ -288,52 +288,44 @@ func stdioNotServed(context.Context) error {
 	return errors.New("gateway misconfigured: this server is not being served")
 }
 
-// buildGateway builds the audit logger and the MCP gateway of cfg. It is the
-// only step of building a handler that can fail. On an error the logger is
-// closed again (a new audit file may be left behind, empty) and the shared
-// stdio children are left alone.
+// buildGateway builds the MCP gateway of cfg, which writes its audit entries
+// to al. On an error the shared stdio children are left alone, and al is still
+// open: it stays the caller's to use or Close.
 //
 // Policy enforcement and audit logging live inside the gateway: they need the
 // parsed MCP message (server, method, tool), which the proxy already extracts
 // when routing. The remaining concerns (auth, rate limiting, metrics, CORS)
 // are HTTP-level and wrap the gateway in assembleHandler.
-func buildGateway(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (*proxy.Gateway, *audit.Logger, error) {
-	al := newAuditLogger(cfg)
-	gw, err := proxy.New(cfg, policy.New(cfg.Servers, cfg.Clients), al, ts, bm, sm, mc, cs)
-	if err != nil {
-		_ = al.Close()
-		return nil, nil, err
-	}
-	return gw, al, nil
+func buildGateway(cfg *config.Config, al *audit.Logger, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (*proxy.Gateway, error) {
+	return proxy.New(cfg, policy.New(cfg.Servers, cfg.Clients), al, ts, bm, sm, mc, cs)
 }
 
-// newAuditLogger returns the audit logger of cfg, or a disabled one when it
-// can't be opened.
-func newAuditLogger(cfg *config.Config) *audit.Logger {
-	auditCfg := config.AuditConfig{}
-	if cfg.Audit != nil {
-		auditCfg = *cfg.Audit
+// openAudit opens the audit logger of cfg: a disabled one when cfg doesn't
+// turn auditing on, an error when its log can't be opened.
+func openAudit(cfg *config.Config) (*audit.Logger, error) {
+	if cfg.Audit == nil {
+		return audit.New(config.AuditConfig{})
 	}
-	al, err := audit.New(auditCfg)
-	if err != nil {
-		slog.Error("failed to initialize audit logger, continuing without audit", "error", err)
-		al, _ = audit.New(config.AuditConfig{})
-	}
-	return al
+	return audit.New(*cfg.Audit)
 }
 
-// buildHandler builds the handler the process starts with. When the gateway
-// can't be built there is no earlier config to fall back on, so /mcp/ answers
-// 503 until a good reload. A reload keeps the running config instead (see
-// reloader.apply).
+// buildHandler builds the handler the process starts with. There is no earlier
+// config to fall back on, so it always returns one: when the audit log can't
+// be opened the gateway runs without it, and when the gateway can't be built
+// /mcp/ answers 503 until a good reload. A reload keeps the running config
+// instead in both cases (see reloader.apply).
 //
 // The returned audit logger is owned by the caller, which must Close it
 // when the handler is retired (reload swap or shutdown).
 func buildHandler(cfg *config.Config, mc *metrics.Collector, ts *integrity.Store, bm *breaker.Manager, sm *stdio.Manager, cs *cache.Store) (http.Handler, *audit.Logger) {
-	gw, al, err := buildGateway(cfg, mc, ts, bm, sm, cs)
+	al, err := openAudit(cfg)
+	if err != nil {
+		slog.Error("failed to initialize audit logger, continuing without audit", "error", err)
+		al, _ = audit.New(config.AuditConfig{})
+	}
+	gw, err := buildGateway(cfg, al, mc, ts, bm, sm, cs)
 	if err != nil {
 		slog.Error("failed to build gateway, serving 503 on /mcp/", "error", err)
-		al = newAuditLogger(cfg)
 	}
 	return assembleHandler(cfg, gw, al, mc), al
 }
@@ -846,10 +838,10 @@ func (r *reloader) loadAndApply(path string) error {
 }
 
 // apply applies a freshly loaded config by rebuilding the handler chain and
-// atomically swapping it. When the gateway can't be built (a ca_file that was
-// deleted after the config loaded, say) it returns the error and the running
-// config keeps serving, like for a config that fails to load: everything that
-// changes shared state comes after the build.
+// atomically swapping it. When the audit log can't be opened or the gateway
+// can't be built (a ca_file that was deleted after the config loaded, say) it
+// returns the error and the running config keeps serving, like for a config
+// that fails to load: everything that changes shared state comes after both.
 func (r *reloader) apply(newCfg *config.Config) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -857,8 +849,13 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		slog.Warn("dropping stale config reload; a newer load was already applied")
 		return nil
 	}
-	gw, newAudit, err := buildGateway(newCfg, r.mc, r.ts, r.bm, r.sm, r.cs)
+	newAudit, err := openAudit(newCfg)
 	if err != nil {
+		return err
+	}
+	gw, err := buildGateway(newCfg, newAudit, r.mc, r.ts, r.bm, r.sm, r.cs)
+	if err != nil {
+		_ = newAudit.Close() // a new audit file may be left behind, empty
 		return fmt.Errorf("building gateway: %w", err)
 	}
 	r.lastApplied = newCfg.LoadStarted()
