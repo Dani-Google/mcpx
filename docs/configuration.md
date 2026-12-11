@@ -310,6 +310,8 @@ The defaults cover what a browser client of the MCP Streamable HTTP transport se
 
 mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate` with every CORS reply. This lets page JavaScript read the session id from the `initialize` reply and the OAuth challenge from a `401` response. This header is fixed and has no config field.
 
+The gateway is the only source of `Access-Control-*` headers on `/mcp/` replies: any that a backend sends are dropped. `WWW-Authenticate` is listed in `Access-Control-Expose-Headers` only when the challenge is the gateway's own. A `WWW-Authenticate` header that comes from a backend is still passed to the client, but the reply then exposes only `Mcp-Session-Id`, so page JavaScript cannot read the backend's challenge.
+
 If you leave out `cors` or set `enabled: false`, mcpx still answers CORS with the defaults above and any origin (`*`); the other fields of a disabled block are ignored. CORS applies to `/mcp/` and `/.well-known/oauth-protected-resource` (when OAuth is enabled); `/health`, `/servers` and `/metrics` send no CORS headers. To restrict origins, set `enabled: true` with an explicit list.
 
 ### Origin check (DNS rebinding)
