@@ -69,6 +69,11 @@ func (l *Logger) Close() error {
 	return l.closer.Close()
 }
 
+// Enabled reports whether the logger writes entries.
+func (l *Logger) Enabled() bool {
+	return l.enabled
+}
+
 func (l *Logger) Log(entry Entry) {
 	if !l.enabled {
 		return

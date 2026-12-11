@@ -1,14 +1,20 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/integrity"
+	"github.com/rohitgollarahalli/mcpx/internal/metrics"
+	"github.com/rohitgollarahalli/mcpx/internal/stdio"
 )
 
 func auditFileYAML(path string) string {
@@ -91,6 +97,67 @@ func TestStartupServesWhenAuditLogCannotBeOpened(t *testing.T) {
 	childPid(t, rl.handler, "up")
 }
 
+// Startup: the "mcpx gateway starting" line reports the audit logger that is
+// actually running, not the config setting: audit=false when the log file
+// cannot be opened, audit=true when it can (#257).
+func TestStartupLineReportsAuditState(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ audit, want string }{
+		"audit log cannot be opened": {auditFileYAML(filepath.Join(t.TempDir(), "missing", "audit.log")), "audit=false"},
+		"audit log opened":           {auditFileYAML(filepath.Join(t.TempDir(), "audit.log")), "audit=true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "mcpx.yaml")
+			writeConfig(t, path, "listen: 127.0.0.1:0\n"+tc.audit+"servers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n")
+
+			cmd := exec.Command(exe, "-c", path) //nolint:gosec // the test binary itself
+			cmd.Env = append(os.Environ(), runMainEnv+"=1")
+			stderr, err := cmd.StderrPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan string, 1)
+			go func() {
+				var logs strings.Builder
+				sc := bufio.NewScanner(stderr)
+				for sc.Scan() {
+					logs.WriteString(sc.Text() + "\n")
+					if strings.Contains(sc.Text(), "mcpx gateway starting") {
+						break
+					}
+				}
+				done <- logs.String()
+			}()
+			var logs string
+			select {
+			case logs = <-done:
+			case <-time.After(30 * time.Second):
+				t.Error("gateway did not log its startup line within 30s")
+			}
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			if t.Failed() {
+				return
+			}
+			line := ""
+			for _, l := range strings.Split(logs, "\n") {
+				if strings.Contains(l, "mcpx gateway starting") {
+					line = l
+				}
+			}
+			if !strings.Contains(line, tc.want) {
+				t.Errorf("startup line = %q, want it to contain %q\nlogs:\n%s", line, tc.want, logs)
+			}
+		})
+	}
+}
+
 // When the gateway can't be built at startup, requests refused before the
 // gateway are still audited, and a good reload closes that log.
 func TestStartupAuditsWhenGatewayBuildFails(t *testing.T) {
@@ -120,6 +187,31 @@ func TestStartupAuditsWhenGatewayBuildFails(t *testing.T) {
 	}
 	if holdsOpen(auditPath) {
 		t.Error("the startup audit log is still open after a good reload")
+	}
+}
+
+// The startup line must report the built logger, not the config: when the
+// audit log cannot be opened the gateway serves without one, so the line
+// has to say audit=false even though the config enables it (#257).
+func TestStartupAuditLoggerReportsEnabledState(t *testing.T) {
+	built := func(t *testing.T, auditYAML string) bool {
+		t.Helper()
+		dir := t.TempDir()
+		path := filepath.Join(dir, "mcpx.yaml")
+		writeConfig(t, path, stdioHeader+auditYAML+"servers:\n")
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, al := buildHandler(cfg, metrics.New(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil)
+		t.Cleanup(func() { _ = al.Close() })
+		return al.Enabled()
+	}
+	if built(t, auditFileYAML(filepath.Join(t.TempDir(), "missing", "audit.log"))) {
+		t.Error("audit log could not be opened, want the startup logger disabled")
+	}
+	if !built(t, auditFileYAML(filepath.Join(t.TempDir(), "audit.log"))) {
+		t.Error("audit log opened, want the startup logger enabled")
 	}
 }
 

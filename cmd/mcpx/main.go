@@ -223,7 +223,7 @@ func main() {
 			"servers", len(cfg.Servers),
 			"auth", authOn(cfg),
 			"rate_limit", cfg.RateLimit != nil && cfg.RateLimit.Enabled,
-			"audit", cfg.Audit != nil && cfg.Audit.Enabled,
+			"audit", initialAudit.Enabled(),
 			"watch", *watchFlag,
 		)
 
