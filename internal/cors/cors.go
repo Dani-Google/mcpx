@@ -96,18 +96,66 @@ func MarkUpstreamChallenge(ctx context.Context) {
 type exposeWriter struct {
 	http.ResponseWriter
 	upstream *atomic.Bool
-	sent     bool
+	// own is the gateway's CORS headers and Vary, taken before the backend
+	// is called. ReverseProxy clears the header map after an interim reply
+	// (103 Early Hints), so the final reply gets them back from here.
+	own  http.Header
+	sent bool
+}
+
+func newExposeWriter(w http.ResponseWriter, upstream *atomic.Bool) *exposeWriter {
+	own := http.Header{}
+	for k, v := range w.Header() {
+		if strings.HasPrefix(k, "Access-Control-") || k == "Vary" {
+			own[k] = append([]string(nil), v...)
+		}
+	}
+	return &exposeWriter{ResponseWriter: w, upstream: upstream, own: own}
 }
 
 func (w *exposeWriter) WriteHeader(code int) {
-	// 1xx replies are interim; the final header follows.
-	if !w.sent && (code >= 200 || code == http.StatusSwitchingProtocols) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		// Interim reply: the backend's headers are in the map. Its CORS
+		// headers must not go out, and the gateway's own are not meant for
+		// an interim reply either.
+		h := w.Header()
+		for k := range h {
+			if strings.HasPrefix(k, "Access-Control-") {
+				delete(h, k)
+			}
+		}
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if !w.sent {
 		w.sent = true
+		h := w.Header()
+		// Put back what a cleared map lost.
+		for k, v := range w.own {
+			if k == "Vary" {
+				for _, want := range v {
+					if !containsValue(h["Vary"], want) {
+						h.Add("Vary", want)
+					}
+				}
+			} else if _, ok := h[k]; !ok {
+				h[k] = append([]string(nil), v...)
+			}
+		}
 		if w.upstream.Load() {
-			w.Header().Set("Access-Control-Expose-Headers", exposeHeadersUpstream)
+			h.Set("Access-Control-Expose-Headers", exposeHeadersUpstream)
 		}
 	}
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func containsValue(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *exposeWriter) Write(b []byte) (int, error) {
@@ -255,6 +303,6 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 
 		upstream := new(atomic.Bool)
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, upstream))
-		next.ServeHTTP(&exposeWriter{ResponseWriter: w, upstream: upstream}, r)
+		next.ServeHTTP(newExposeWriter(w, upstream), r)
 	})
 }
