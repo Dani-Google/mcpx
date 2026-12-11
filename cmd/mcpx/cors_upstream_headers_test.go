@@ -143,7 +143,8 @@ func TestCORSWrapperKeepsEventStreamFlushing(t *testing.T) {
 	req.Header.Set("Origin", "https://app.example.com")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Host = "localhost"
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req) //nolint:bodyclose // closed by the deferred call below
 	if err != nil {
 		t.Fatal(err)
 	}
