@@ -24,8 +24,8 @@ func TestPreflightRequest(t *testing.T) {
 	if got := w.Header().Get("Access-Control-Allow-Origin"); got != "*" {
 		t.Errorf("expected *, got %s", got)
 	}
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got == "" {
-		t.Error("expected allow-headers to be set")
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != wantDefaultHeaders {
+		t.Errorf("Allow-Headers = %q, want %q", got, wantDefaultHeaders)
 	}
 }
 
@@ -419,7 +419,7 @@ func TestOmittedMethodsAndHeadersDefault(t *testing.T) {
 // purpose: comparing against DefaultConfig() would let the lists drift.
 const (
 	wantDefaultMethods = "GET, POST, DELETE, OPTIONS"
-	wantDefaultHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+	wantDefaultHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID"
 	wantExposeHeaders  = "Mcp-Session-Id, WWW-Authenticate"
 )
 
