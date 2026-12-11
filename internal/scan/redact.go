@@ -16,37 +16,80 @@ var secretWords = map[string]bool{
 	"password": true, "passwd": true, "passphrase": true, "pwd": true,
 	"credential": true, "credentials": true, "cred": true, "creds": true,
 	"auth": true, "authorization": true, "bearer": true, "cookie": true,
-	"apikey": true, "accesskey": true, "privatekey": true,
+	"jwt": true, "pw": true, "pass": true, "apikey": true, "accesskey": true, "privatekey": true,
 }
 
 // notSecretLast are trailing words that say the name holds a location or a
 // public identifier, not the credential itself (--key-file, AWS_ACCESS_KEY_ID).
-var notSecretLast = map[string]bool{
-	"file": true, "path": true, "dir": true, "id": true, "name": true, "url": true, "uri": true,
-	"type": true, "mode": true, "format": true, "host": true, "port": true,
+// A run-together word that ends in one of them counts too (--tokenfile).
+var notSecretLast = []string{"file", "path", "dir", "id", "name", "url", "uri", "type", "mode", "format", "host", "port"}
+
+// limitWords mark a number of tokens, not a token (--max-tokens).
+var limitWords = map[string]bool{
+	"max": true, "min": true, "per": true, "count": true, "limit": true, "limits": true,
+	"num": true, "total": true, "budget": true, "ttl": true, "timeout": true,
 }
+
+// keyPrefixes are the words that make a run-together "...key" a secret
+// (apikey, accesskey). Plain "key" suffix would also hit monkey and turkey.
+var keyPrefixes = []string{"api", "access", "private", "secret", "signing", "auth", "encryption", "license", "master"}
 
 var (
 	camelBoundary = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 	nameSplit     = regexp.MustCompile(`[^A-Za-z0-9]+`)
 	urlInText     = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s'"]+`)
+	// pairStart finds "name=", "name:", `"name":"` and `name: ` inside text.
+	pairStart = regexp.MustCompile(`([A-Za-z0-9_.-]+)(["']?[ \t]*[=:][ \t]*["']?)`)
+	// userinfoNoScheme finds user:password@ without a scheme (a DSN, //u:p@h).
+	userinfoNoScheme = regexp.MustCompile(`(^|[\s=/,;(])([A-Za-z0-9_.~%+-]+):([^\s@/:]+)@`)
+	trailingDigits   = regexp.MustCompile(`[0-9]+$`)
 )
+
+// secretWord reports whether one lower-case word is, or is made of, a
+// credential word.
+func secretWord(x string) bool {
+	x = trailingDigits.ReplaceAllString(x, "")
+	if secretWords[x] {
+		return true
+	}
+	for _, p := range []string{"passw", "token", "secret"} {
+		if strings.HasPrefix(x, p) || strings.HasSuffix(x, p) || strings.HasSuffix(x, p+"s") {
+			return true
+		}
+	}
+	for _, p := range keyPrefixes {
+		if strings.HasSuffix(x, p+"key") || strings.HasSuffix(x, p+"keys") {
+			return true
+		}
+	}
+	return strings.HasSuffix(x, "pwd")
+}
 
 // secretName reports whether name looks like it holds a credential.
 func secretName(name string) bool {
 	words := nameSplit.Split(strings.ToLower(camelBoundary.ReplaceAllString(name, "$1 $2")), -1)
-	// camelBoundary adds spaces, which nameSplit also splits on.
 	var w []string
 	for _, x := range words {
 		if x != "" {
 			w = append(w, x)
 		}
 	}
-	if len(w) == 0 || w[0] == "no" || notSecretLast[w[len(w)-1]] {
+	if len(w) == 0 || w[0] == "no" {
 		return false
 	}
+	last := w[len(w)-1]
+	for _, n := range notSecretLast {
+		if strings.HasSuffix(last, n) {
+			return false
+		}
+	}
 	for _, x := range w {
-		if secretWords[x] {
+		if limitWords[x] {
+			return false
+		}
+	}
+	for _, x := range w {
+		if secretWord(x) {
 			return true
 		}
 	}
@@ -80,38 +123,59 @@ func redactArgs(args []string) []string {
 	return out
 }
 
+var flagName = regexp.MustCompile(`^-*[A-Za-z0-9_.-]+$`)
+
+// redactArg masks one argument (or any text with the same shapes): a whole
+// secret-looking "--flag=value", URLs, user:password@ and every secret-looking
+// name=value, name:value or "name":"value" pair inside it.
 func redactArg(a string) string {
-	if urlInText.MatchString(a) {
-		// Mask the URL parts only: a "?key=" inside a URL is not a pair.
-		return urlInText.ReplaceAllStringFunc(a, redactURL)
+	if i := strings.IndexByte(a, '='); i > 0 && flagName.MatchString(a[:i]) && secretName(strings.TrimLeft(a[:i], "-")) &&
+		(!strings.ContainsAny(a, " \t") || strings.ContainsAny(a[i+1:i+2], `"'`)) {
+		return a[:i+1] + redacted
 	}
-	return redactPair(a)
+	a = urlInText.ReplaceAllStringFunc(a, redactURL)
+	a = userinfoNoScheme.ReplaceAllString(a, "${1}${2}:"+redacted+"@")
+	return redactPairs(a)
 }
 
-// redactPair handles NAME=VALUE, --flag=VALUE, --env=NAME=VALUE and
-// "Header: value".
-func redactPair(a string) string {
-	if i := strings.IndexByte(a, '='); i > 0 {
-		name, val := a[:i], a[i+1:]
-		if secretName(strings.TrimLeft(name, "-")) {
-			return name + "=" + redacted
-		}
-		if strings.HasPrefix(name, "-") && strings.Contains(val, "=") {
-			return name + "=" + redactPair(val)
+// valueEnd returns the end of the value that starts at i: it stops at a
+// space, quote or separator, and takes "Bearer x" as one value.
+func valueEnd(s string, i int) int {
+	j := i
+	for _, p := range []string{"Bearer ", "bearer ", "Basic ", "basic "} {
+		if strings.HasPrefix(s[i:], p) {
+			j = i + len(p)
+			break
 		}
 	}
-	// HTTP header written as one argument: "Authorization: Bearer x".
-	if i := strings.IndexByte(a, ':'); i > 0 && !strings.HasPrefix(a[i:], "://") {
-		name := strings.TrimLeft(a[:i], "-")
-		if j := strings.IndexByte(name, '='); j >= 0 {
-			name = name[j+1:]
+	for j < len(s) && !strings.ContainsRune(" \t\"&;,}]'", rune(s[j])) {
+		j++
+	}
+	return j
+}
+
+// redactPairs masks the value of every secret-looking pair in s. A value
+// that is not masked is scanned too, so --env=TOKEN=x is found.
+func redactPairs(s string) string {
+	var b strings.Builder
+	pos := 0
+	for pos < len(s) {
+		m := pairStart.FindStringSubmatchIndex(s[pos:])
+		if m == nil {
+			break
 		}
-		if secretName(name) && strings.TrimSpace(a[i+1:]) != "" {
-			rest := a[i+1:]
-			return a[:i+1] + rest[:len(rest)-len(strings.TrimLeft(rest, " \t"))] + redacted
+		name, sepEnd := s[pos+m[2]:pos+m[3]], pos+m[1]
+		b.WriteString(s[pos:sepEnd])
+		pos = sepEnd
+		if secretName(name) && sepEnd < len(s) {
+			if end := valueEnd(s, sepEnd); end > sepEnd {
+				b.WriteString(redacted)
+				pos = end
+			}
 		}
 	}
-	return a
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 // redactURL masks the userinfo password, the fragment and the value of every
@@ -179,4 +243,23 @@ func redactQuery(q string) string {
 		start = i + 1
 	}
 	return b.String()
+}
+
+// redactError masks URLs and this server's args in an error message: net/http
+// puts the whole URL in its errors, and a start error may echo the command.
+func (s Server) redactError(text string) string {
+	text = urlInText.ReplaceAllStringFunc(text, redactURL)
+	if s.Transport != "stdio" {
+		return text
+	}
+	red := redactArgs(s.Args)
+	for i, a := range s.Args {
+		if a != "" && a != red[i] {
+			text = strings.ReplaceAll(text, a, red[i])
+		}
+	}
+	if c := redactArg(s.Command); c != s.Command {
+		text = strings.ReplaceAll(text, s.Command, c)
+	}
+	return text
 }

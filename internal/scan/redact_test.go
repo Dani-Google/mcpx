@@ -175,7 +175,7 @@ func TestScanDocsStateStartingAndMasking(t *testing.T) {
 	doc := strings.Join(strings.Fields(string(data)), " ")
 	for _, want := range []string{
 		"`mcpx scan` starts every stdio server it lists",
-		"Server arguments and URLs are masked in the text and JSON output",
+		"Server arguments, URLs and the command are masked in the text and JSON output",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("docs/scanning.md is missing: %q", want)

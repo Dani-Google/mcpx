@@ -333,7 +333,7 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	safe := *r
 	safe.Servers = make([]ServerResult, len(r.Servers))
 	for i, s := range r.Servers {
-		s.Args, s.URL = redactArgs(s.Args), redactURL(s.URL)
+		s.Command, s.Args, s.URL = redactArg(s.Command), redactArgs(s.Args), redactURL(s.URL)
 		safe.Servers[i] = s
 	}
 	out := struct {
