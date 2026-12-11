@@ -268,7 +268,7 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 				noise.add(line)
 				if childStderr != nil {
 					if out := noiseLine(s.Name, line); out != "" {
-						fmt.Fprintln(childStderr, out)
+						fmt.Fprintln(childStderr, s.redactError(out))
 					}
 				}
 			},
@@ -276,7 +276,7 @@ func fetch(ctx context.Context, s Server, timeout time.Duration, clientVersion s
 				tail.add(line)
 				if childStderr != nil {
 					if out := childLine(s.Name, line); out != "" {
-						fmt.Fprintln(childStderr, out)
+						fmt.Fprintln(childStderr, s.redactError(out))
 					}
 				}
 			},

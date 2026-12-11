@@ -119,7 +119,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				r.Error = "skipped: " + s.Skip
 			} else if err := ctx.Err(); err != nil {
 				// Cancelled while queued: don't start another server.
-				r.Error = err.Error()
+				r.Error = s.redactError(err.Error())
 			} else {
 				inv, err := fetch(ctx, s, opts.Timeout, opts.Version, opts.Limits, childStderr)
 				if inv != nil {
@@ -130,7 +130,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 					}
 				}
 				if err != nil {
-					r.Error = err.Error()
+					r.Error = s.redactError(err.Error())
 				}
 			}
 			results[i] = r
@@ -276,6 +276,11 @@ func applyBaseline(path string, results []ServerResult, update bool) (created bo
 		bs, ok := bl.Servers[r.Name]
 		if !ok {
 			bs = baselineServer{Target: r.Target(), Tools: map[string]string{}}
+			dirty = true
+		} else if t := r.Target(); bs.Target != t {
+			// The target is only a label (never compared): rewrite an old
+			// file that stored the raw args or URL.
+			bs.Target = t
 			dirty = true
 		}
 		if bs.Tools == nil {
