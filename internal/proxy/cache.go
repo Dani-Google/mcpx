@@ -61,6 +61,9 @@ func (r cacheRules) ttlFor(server, tool string) (time.Duration, bool) {
 type cacheOp struct {
 	key string
 	ttl time.Duration
+	// gen is the cache generation of the gateway that began the op. The
+	// fetch is shared, and its reply stored, only within that generation.
+	gen uint64
 	// lead is true when this request owns the in-flight backend fetch for key
 	// and must release it (single-flight). Followers wait for the leader and
 	// either reuse its entry or, if it produced nothing cacheable, call the
@@ -85,7 +88,7 @@ func (g *Gateway) releaseFlight(op *cacheOp, e *cache.Entry) {
 	if op == nil || !op.lead {
 		return
 	}
-	op.released.Do(func() { g.cache.Release(op.key, e) })
+	op.released.Do(func() { g.cache.Release(op.gen, op.key, e) })
 }
 
 // beginCache decides whether a request may be served from (or stored in) the
@@ -108,10 +111,10 @@ func (g *Gateway) beginCache(ctx context.Context, server, client string, mreq *m
 		g.recordCacheLookup(server, tc.Name, "hit")
 		return e, nil
 	}
-	op := &cacheOp{key: key, ttl: ttl}
+	op := &cacheOp{key: key, ttl: ttl, gen: g.cacheGen}
 	// Single-flight: only the leader calls the backend. A follower that gets a
 	// shared entry is a hit for every purpose except that it waited.
-	lead, shared := g.cache.Lead(ctx, key)
+	lead, shared := g.cache.Lead(ctx, op.gen, key)
 	if !lead && shared != nil {
 		g.recordCacheLookup(server, tc.Name, "hit")
 		return shared, nil
@@ -163,8 +166,13 @@ func (g *Gateway) storeCacheable(op *cacheOp, status int, contentType string, bo
 	if !cache.Cacheable(body) {
 		return nil
 	}
-	return g.cache.Put(op.key, body, contentType, op.ttl)
+	return g.cache.PutGen(op.gen, op.key, body, contentType, op.ttl)
 }
+
+// UseCacheGeneration makes the gateway store and share cached replies in
+// generation gen of its cache, the one cache.Store.Purge returned. A reload
+// that purges the cache calls it before the gateway serves its first request.
+func (g *Gateway) UseCacheGeneration(gen uint64) { g.cacheGen = gen }
 
 // captureWriter buffers a response so the gateway can cache it, while staying
 // transparent to anything that must not be buffered.

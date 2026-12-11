@@ -378,7 +378,7 @@ func followerAfterWait(t *testing.T, f follower) (calls []time.Time, released ti
 	up := newCountingUpstream(t, okResult("hello"))
 	gw, cs := cacheDeadlineGateway(t, up.URL, f.requestTimeout, f.insp)
 	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
-	if lead, _ := cs.Lead(context.Background(), key); !lead {
+	if lead, _ := cs.Lead(context.Background(), 0, key); !lead {
 		t.Fatal("test should own the in-flight fetch")
 	}
 	type result struct {
@@ -394,13 +394,13 @@ func followerAfterWait(t *testing.T, f follower) (calls []time.Time, released ti
 	// a fixed time.
 	for end := time.Now().Add(10 * time.Second); cs.Waiters(key) < 1; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			cs.Release(key, nil)
+			cs.Release(0, key, nil)
 			t.Fatal("follower never started waiting")
 		}
 	}
 	time.Sleep(f.hold)
 	released = time.Now()
-	cs.Release(key, nil) // nothing cacheable came back
+	cs.Release(0, key, nil) // nothing cacheable came back
 	res := <-done
 	if res.code != http.StatusOK || up.calls.Load() != 1 {
 		t.Fatalf("status %d, upstream calls %d", res.code, up.calls.Load())

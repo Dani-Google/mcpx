@@ -27,9 +27,9 @@ func (h *headerCounter) WriteHeader(code int) {
 func flightHeld(cs *cache.Store, key string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	lead, _ := cs.Lead(ctx, key)
+	lead, _ := cs.Lead(ctx, 0, key)
 	if lead {
-		cs.Release(key, nil)
+		cs.Release(0, key, nil)
 	}
 	return !lead
 }
@@ -40,7 +40,7 @@ func flightHeld(cs *cache.Store, key string) bool {
 func TestReleaseFlightIsOnlyForTheLeader(t *testing.T) {
 	cs := cache.New(cache.Config{}, true)
 	g := &Gateway{cache: cs}
-	if lead, _ := cs.Lead(context.Background(), "k"); !lead {
+	if lead, _ := cs.Lead(context.Background(), 0, "k"); !lead {
 		t.Fatal("test should lead the flight")
 	}
 	g.releaseFlight(nil, nil)
@@ -54,7 +54,7 @@ func TestReleaseFlightIsOnlyForTheLeader(t *testing.T) {
 		t.Fatal("the leader did not end its flight")
 	}
 	// The key is led again, by someone else; the old leader is done with it.
-	if lead, _ := cs.Lead(context.Background(), "k"); !lead {
+	if lead, _ := cs.Lead(context.Background(), 0, "k"); !lead {
 		t.Fatal("test should lead the second flight")
 	}
 	g.releaseFlight(op, nil)

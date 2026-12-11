@@ -46,6 +46,7 @@ type Gateway struct {
 	metrics  *metrics.Collector
 	breakers *breaker.Manager // may be nil/disabled: Get returns nil breakers
 	cache    *cache.Store     // may be nil/disabled: every method is a no-op
+	cacheGen uint64           // cache generation replies are stored and shared in (see UseCacheGeneration)
 	rules    cacheRules       // per-server, per-tool cache TTLs (empty when caching is off)
 	filter   bool             // remove policy-denied tools from tools/list responses
 	inspect  bool             // true when integrity or filtering needs response interception
@@ -124,6 +125,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		metrics:  mc,
 		breakers: bm,
 		cache:    cs,
+		cacheGen: cs.Generation(),
 		mux:      http.NewServeMux(),
 	}
 	cr, err := clientip.New(cfg.TrustedProxies)

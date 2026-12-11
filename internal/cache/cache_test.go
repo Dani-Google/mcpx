@@ -165,11 +165,11 @@ func TestStore_DisabledIsInert(t *testing.T) {
 			}
 			// A disabled store must still let every caller through as its own
 			// leader, or requests would deadlock waiting on nothing.
-			lead, shared := s.Lead(context.Background(), "k")
+			lead, shared := s.Lead(context.Background(), 0, "k")
 			if !lead || shared != nil {
 				t.Fatalf("Lead on disabled store = (%v, %v), want (true, nil)", lead, shared)
 			}
-			s.Release("k", nil)
+			s.Release(0, "k", nil)
 			s.Purge()
 			if got := s.Stats(); got.Entries != 0 {
 				t.Fatalf("stats on disabled store = %+v", got)
@@ -195,7 +195,7 @@ func waitForWaiters(t *testing.T, s *Store, key string, n int) {
 func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
 	s, _ := newTestStore(Config{})
 
-	lead, shared := s.Lead(context.Background(), "k")
+	lead, shared := s.Lead(context.Background(), 0, "k")
 	if !lead || shared != nil {
 		t.Fatalf("first caller should lead, got (%v, %v)", lead, shared)
 	}
@@ -207,7 +207,7 @@ func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			isLead, got := s.Lead(context.Background(), "k")
+			isLead, got := s.Lead(context.Background(), 0, "k")
 			if isLead {
 				t.Errorf("follower %d became a leader while a fetch was in flight", i)
 			}
@@ -217,7 +217,7 @@ func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
 	waitForWaiters(t, s, "k", followers)
 
 	stored := s.Put("k", []byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`), "application/json", time.Minute)
-	s.Release("k", stored)
+	s.Release(0, "k", stored)
 	wg.Wait()
 
 	for i, got := range results {
@@ -232,40 +232,40 @@ func TestStore_SingleFlightSharesTheLeadersEntry(t *testing.T) {
 
 func TestStore_SingleFlightFollowersProceedWhenNothingCached(t *testing.T) {
 	s, _ := newTestStore(Config{})
-	lead, _ := s.Lead(context.Background(), "k")
+	lead, _ := s.Lead(context.Background(), 0, "k")
 	if !lead {
 		t.Fatal("first caller should lead")
 	}
 
 	done := make(chan *Entry)
 	go func() {
-		_, shared := s.Lead(context.Background(), "k")
+		_, shared := s.Lead(context.Background(), 0, "k")
 		done <- shared
 	}()
 	waitForWaiters(t, s, "k", 1)
 
 	// The leader's response turned out to be non-cacheable.
-	s.Release("k", nil)
+	s.Release(0, "k", nil)
 
 	if got := <-done; got != nil {
 		t.Fatalf("follower should get nil and fetch for itself, got %s", got.Body)
 	}
 	// The key is free again: the next caller leads.
-	if lead, _ := s.Lead(context.Background(), "k"); !lead {
+	if lead, _ := s.Lead(context.Background(), 0, "k"); !lead {
 		t.Fatal("key should be claimable again after Release")
 	}
 }
 
 func TestStore_FollowerStopsWaitingWhenItsRequestIsCancelled(t *testing.T) {
 	s, _ := newTestStore(Config{})
-	if lead, _ := s.Lead(context.Background(), "k"); !lead {
+	if lead, _ := s.Lead(context.Background(), 0, "k"); !lead {
 		t.Fatal("first caller should lead")
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan *Entry, 1)
 	go func() {
-		_, shared := s.Lead(ctx, "k")
+		_, shared := s.Lead(ctx, 0, "k")
 		done <- shared
 	}()
 	waitForWaiters(t, s, "k", 1)
@@ -280,12 +280,12 @@ func TestStore_FollowerStopsWaitingWhenItsRequestIsCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancelled follower is still waiting on the leader")
 	}
-	s.Release("k", nil)
+	s.Release(0, "k", nil)
 }
 
 func TestStore_ReleaseWithoutLeadIsSafe(t *testing.T) {
 	s, _ := newTestStore(Config{})
-	s.Release("never-claimed", nil) // must not panic or block
+	s.Release(0, "never-claimed", nil) // must not panic or block
 }
 
 func TestKey_IgnoresArgumentOrder(t *testing.T) {
@@ -432,5 +432,71 @@ func TestStore_WaitersOnNilStore(t *testing.T) {
 	var s *Store
 	if n := s.Waiters("k"); n != 0 {
 		t.Fatalf("Waiters on a nil store = %d, want 0", n)
+	}
+}
+
+// A reply fetched before a Purge and stored after it is dropped: Purge starts
+// a new generation and PutGen only stores in the current one (#245).
+func TestStore_PutGenDropsReplyOfEarlierGeneration(t *testing.T) {
+	s := New(Config{}, true)
+	old := s.Generation()
+	gen := s.Purge()
+	if gen == old {
+		t.Fatalf("Purge kept generation %d", gen)
+	}
+	if e := s.PutGen(old, "k", []byte("old"), "application/json", time.Hour); e != nil {
+		t.Error("PutGen stored a reply of the generation before the purge")
+	}
+	if s.Get("k") != nil {
+		t.Error("the reply of the generation before the purge is served")
+	}
+	if e := s.PutGen(gen, "k", []byte("new"), "application/json", time.Hour); e == nil {
+		t.Fatal("PutGen dropped a reply of the current generation")
+	}
+	if e := s.Get("k"); e == nil || string(e.Body) != "new" {
+		t.Errorf("Get = %v, want the current generation's reply", e)
+	}
+	if got := s.Generation(); got != gen {
+		t.Errorf("Generation = %d, want %d", got, gen)
+	}
+}
+
+// A request of the new generation never waits on a fetch of the old one, so
+// it cannot be handed a reply produced before the purge (#245). Fetches of
+// one generation still share.
+func TestStore_LeadIsPerGeneration(t *testing.T) {
+	s := New(Config{}, true)
+	old := s.Generation()
+	if lead, _ := s.Lead(context.Background(), old, "k"); !lead {
+		t.Fatal("first caller did not lead")
+	}
+	gen := s.Purge()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if lead, _ := s.Lead(ctx, gen, "k"); !lead {
+		t.Fatal("a request of the new generation waited on the old generation's fetch")
+	}
+
+	// Releasing the old fetch leaves the new one in place.
+	s.Release(old, "k", &Entry{Body: []byte("old")})
+	done := make(chan *Entry, 1)
+	go func() {
+		_, shared := s.Lead(ctx, gen, "k")
+		done <- shared
+	}()
+	waitForWaiters(t, s, "k", 1)
+	s.Release(gen, "k", &Entry{Body: []byte("new")})
+	if e := <-done; e == nil || string(e.Body) != "new" {
+		t.Errorf("follower of the new generation got %v, want the new fetch's entry", e)
+	}
+}
+
+func TestStore_GenerationOnDisabledStore(t *testing.T) {
+	var nilStore *Store
+	if nilStore.Generation() != 0 || nilStore.Purge() != 0 {
+		t.Error("a nil store has a generation")
+	}
+	if New(Config{}, false).PutGen(0, "k", []byte("x"), "", time.Hour) != nil {
+		t.Error("a disabled store stored a reply")
 	}
 }

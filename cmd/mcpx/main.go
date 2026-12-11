@@ -879,9 +879,6 @@ func (r *reloader) apply(newCfg *config.Config) error {
 		slog.Warn("cache enable/disable requires restart; ignoring",
 			"current", r.cs.Enabled(), "new", newCache)
 	}
-	if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
-		r.cs.Purge()
-	}
 	if newCfg.Listen != r.initialListen {
 		// The listen address is not applied, so the loopback defaults
 		// of the Host check must follow the address in use.
@@ -892,6 +889,15 @@ func (r *reloader) apply(newCfg *config.Config) error {
 	}
 	if w := authIgnoredWarning(newCfg); w != "" {
 		slog.Warn(w)
+	}
+	if newCfg.Cache != nil && newCfg.Cache.PurgeOnReload {
+		// Empty the cache and start a new generation for the new gateway,
+		// before it serves. Requests still running on the old one keep the
+		// old generation: a reply they get from now on is not stored, and
+		// requests on the new gateway never wait on theirs to share it, so
+		// nothing produced under the old config is served from the cache
+		// after the reload (#245).
+		gw.UseCacheGeneration(r.cs.Purge())
 	}
 	r.handler.swap(assembleHandler(newCfg, gw, newAudit, r.mc))
 	// Stop child processes for stdio servers dropped from the config.

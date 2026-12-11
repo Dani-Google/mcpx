@@ -289,7 +289,7 @@ func TestGateway_SingleFlightSharesOneBackendCall(t *testing.T) {
 	gw, cs := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
 
 	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
-	if lead, _ := cs.Lead(context.Background(), key); !lead {
+	if lead, _ := cs.Lead(context.Background(), 0, key); !lead {
 		t.Fatal("test should own the in-flight fetch")
 	}
 
@@ -313,7 +313,7 @@ func TestGateway_SingleFlightSharesOneBackendCall(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	entry := cs.Put(key, []byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[],"call":0}}`), "application/json", time.Minute)
-	cs.Release(key, entry)
+	cs.Release(0, key, entry)
 	wg.Wait()
 
 	for i, got := range statuses {
@@ -333,7 +333,7 @@ func TestGateway_SingleFlightFollowersFallBackToTheBackend(t *testing.T) {
 	gw, cs := cachingGateway(t, up.URL, cache.Config{}, map[string]config.CacheRule{"search": {}})
 
 	key := cache.Key("up", "search", "", map[string]any{"q": "go"})
-	if lead, _ := cs.Lead(context.Background(), key); !lead {
+	if lead, _ := cs.Lead(context.Background(), 0, key); !lead {
 		t.Fatal("test should own the in-flight fetch")
 	}
 
@@ -353,7 +353,7 @@ func TestGateway_SingleFlightFollowersFallBackToTheBackend(t *testing.T) {
 	}
 	time.Sleep(50 * time.Millisecond)
 
-	cs.Release(key, nil) // nothing cacheable came back
+	cs.Release(0, key, nil) // nothing cacheable came back
 	wg.Wait()
 
 	if n := up.calls.Load(); n != followers {

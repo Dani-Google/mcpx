@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- With `cache.purge_on_reload: true`, a reply to a call that was still running under the old config when a reload happened is no longer stored in the cache, and a call under the new config no longer waits for that call to share its reply. Before, the cache was emptied before the new config took over, so such a reply could be stored right after and then served under the new config, for example without the redaction that a reload turning on `inspection.dlp.results: redact` asked for. The call itself still gets its reply. (#245)
 - A reload whose gateway can't be built is now treated as a failed reload: the running config keeps serving, no `stdio` server is stopped or replaced, and the log says that the reload failed and why. Before, mcpx logged `config reloaded` right after the error, answered `503` on `/mcp/` until the next good reload, and could already have stopped the `stdio` servers whose settings changed. This needs a file to disappear between the config check and the build (a `ca_file` being rotated, for example). When `-watch` picked up the edit, it now also tries such a config again instead of waiting for the next edit. (#205)
 - Fix OAuth discovery for browser clients by exposing `WWW-Authenticate` and applying CORS handling to the protected resource metadata endpoint, including preflight requests (#223).
 - `mcpx scan` names the mcpx config file in parse and validation errors. (#199)

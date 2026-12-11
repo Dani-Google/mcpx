@@ -409,6 +409,8 @@ servers:
 
 Every response carries `X-Mcpx-Cache: hit|miss`, and hits also carry an `Age` header. Cached entries survive config hot-reloads, and `mcpx_cache_lookups_total` breaks hits and misses down per server and tool.
 
+With `purge_on_reload: true` a reload empties the cache before the new config serves its first request. A call that was still running under the old config when the reload happened gets its reply, but that reply is not stored, and calls under the new config don't wait for it or share it. So a call under the new config is only ever answered from the cache with a reply produced under the new config. Use it when a reload changes what a reply may contain, for example when it turns on `inspection.dlp.results: redact`.
+
 **What is never cached** - the cache is designed so a wrong answer is impossible rather than unlikely:
 
 - **Anything a client is not allowed to call.** Policy is evaluated *before* the cache, so a newly-denied tool can never be answered from a warm entry.

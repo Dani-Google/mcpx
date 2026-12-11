@@ -94,9 +94,20 @@ type call struct {
 	waiting int
 }
 
+// flightKey names one in-flight fetch: a key within a generation. Requests
+// of different generations never wait on each other's fetch.
+type flightKey struct {
+	gen uint64
+	key string
+}
+
 // Store is a bounded, TTL'd LRU of backend responses with single-flight on
 // misses. A nil *Store is a valid disabled cache: every method is a no-op, so
 // callers need no nil checks beyond Enabled.
+//
+// Purge starts a new generation. A caller that must not mix replies from
+// before and after a purge (a gateway built for one config) takes the
+// generation once and passes it to Lead, Release and PutGen.
 type Store struct {
 	cfg     Config
 	enabled bool
@@ -104,9 +115,10 @@ type Store struct {
 	mu    sync.Mutex
 	ll    *list.List               // front = most recently used
 	items map[string]*list.Element // key -> element holding *entry
+	gen   uint64                   // bumped by Purge
 
 	flightMu sync.Mutex
-	flight   map[string]*call
+	flight   map[flightKey]*call
 
 	// now is swappable in tests to exercise expiry without sleeping.
 	now func() time.Time
@@ -123,7 +135,7 @@ func New(cfg Config, enabled bool) *Store {
 		enabled: enabled,
 		ll:      list.New(),
 		items:   make(map[string]*list.Element),
-		flight:  make(map[string]*call),
+		flight:  make(map[flightKey]*call),
 		now:     time.Now,
 	}
 }
@@ -168,10 +180,24 @@ func (s *Store) Get(key string) *Entry {
 	return e.val
 }
 
-// Put stores body under key for ttl. Bodies over MaxBodyBytes are dropped
-// rather than stored, so one oversized result cannot evict the whole cache.
-// The caller retains ownership of body; Put copies it.
+// Put stores body under key for ttl, whatever the generation. The gateway
+// does not use it: it stores through PutGen so a reply from before a purge is
+// dropped. Put is kept for tests and for callers that do not purge. Bodies over
+// MaxBodyBytes are dropped rather than stored, so one oversized result cannot
+// evict the whole cache. The caller retains ownership of body; Put copies it.
 func (s *Store) Put(key string, body []byte, contentType string, ttl time.Duration) *Entry {
+	return s.put(0, false, key, body, contentType, ttl)
+}
+
+// PutGen is Put for a reply fetched in generation gen. When the cache has
+// been purged since (gen is no longer current) nothing is stored and it
+// returns nil: a reply produced under the config before a purge must not
+// outlive it.
+func (s *Store) PutGen(gen uint64, key string, body []byte, contentType string, ttl time.Duration) *Entry {
+	return s.put(gen, true, key, body, contentType, ttl)
+}
+
+func (s *Store) put(gen uint64, checkGen bool, key string, body []byte, contentType string, ttl time.Duration) *Entry {
 	if !s.Enabled() || len(body) > s.cfg.MaxBodyBytes {
 		return nil
 	}
@@ -185,6 +211,9 @@ func (s *Store) Put(key string, body []byte, contentType string, ttl time.Durati
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if checkGen && gen != s.gen {
+		return nil
+	}
 	if el, ok := s.items[key]; ok {
 		el.Value.(*entry).val = val
 		s.ll.MoveToFront(el)
@@ -207,16 +236,31 @@ func (s *Store) removeElement(el *list.Element) {
 	delete(s.items, el.Value.(*entry).key)
 }
 
-// Purge empties the cache. Used when a reload should not serve results
-// produced under the previous config.
-func (s *Store) Purge() {
+// Purge empties the cache and starts a new generation, which it returns.
+// Used when a reload should not serve results produced under the previous
+// config: PutGen drops what a fetch of an earlier generation brings back
+// later, and Lead never makes a request wait on a fetch of another
+// generation.
+func (s *Store) Purge() uint64 {
 	if !s.Enabled() {
-		return
+		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ll.Init()
 	s.items = make(map[string]*list.Element)
+	s.gen++
+	return s.gen
+}
+
+// Generation is the current generation: 0 until the first Purge.
+func (s *Store) Generation() uint64 {
+	if !s.Enabled() {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.gen
 }
 
 // Stats returns current occupancy.
@@ -239,7 +283,8 @@ func (s *Store) Evictions() int64 {
 	return s.evictions
 }
 
-// Lead claims the right to fetch key from the backend.
+// Lead claims the right to fetch key from the backend in generation gen.
+// Only requests of the same generation share a fetch.
 //
 // The first caller for a key becomes the leader: lead is true and it must call
 // Release exactly once with the resulting entry (or nil if the response turned
@@ -253,14 +298,15 @@ func (s *Store) Evictions() int64 {
 //
 // Single-flight only ever collapses work — a follower that gets nil is never
 // wrong, just unlucky.
-func (s *Store) Lead(ctx context.Context, key string) (lead bool, shared *Entry) {
+func (s *Store) Lead(ctx context.Context, gen uint64, key string) (lead bool, shared *Entry) {
 	if !s.Enabled() {
 		return true, nil
 	}
+	fk := flightKey{gen, key}
 	s.flightMu.Lock()
-	c, ok := s.flight[key]
+	c, ok := s.flight[fk]
 	if !ok {
-		s.flight[key] = &call{done: make(chan struct{})}
+		s.flight[fk] = &call{done: make(chan struct{})}
 		s.flightMu.Unlock()
 		return true, nil
 	}
@@ -285,32 +331,37 @@ func (s *Store) Lead(ctx context.Context, key string) (lead bool, shared *Entry)
 	}
 }
 
-// Waiters reports how many followers are blocked on key. Used only by tests,
-// to synchronize on the single-flight state without sleeping. A nil store
-// has none.
+// Waiters reports how many followers are blocked on key, in any generation.
+// Used only by tests, to synchronize on the single-flight state without
+// sleeping. A nil store has none.
 func (s *Store) Waiters(key string) int {
 	if s == nil {
 		return 0
 	}
 	s.flightMu.Lock()
 	defer s.flightMu.Unlock()
-	if c, ok := s.flight[key]; ok {
-		return c.waiting
+	n := 0
+	for fk, c := range s.flight {
+		if fk.key == key {
+			n += c.waiting
+		}
 	}
-	return 0
+	return n
 }
 
-// Release completes the in-flight fetch for key, handing val to any waiters.
-// It must be called by the leader (and only the leader), exactly once —
-// defer it, so a panicking handler cannot strand waiters forever.
-func (s *Store) Release(key string, val *Entry) {
+// Release completes the in-flight fetch for key in generation gen, handing
+// val to any waiters. It must be called by the leader (and only the leader),
+// exactly once, with the generation it passed to Lead — defer it, so a
+// panicking handler cannot strand waiters forever.
+func (s *Store) Release(gen uint64, key string, val *Entry) {
 	if !s.Enabled() {
 		return
 	}
+	fk := flightKey{gen, key}
 	s.flightMu.Lock()
-	c, ok := s.flight[key]
+	c, ok := s.flight[fk]
 	if ok {
-		delete(s.flight, key)
+		delete(s.flight, fk)
 	}
 	s.flightMu.Unlock()
 	if !ok {
