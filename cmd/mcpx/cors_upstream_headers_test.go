@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
 	"strings"
 	"testing"
 	"time"
@@ -162,5 +165,64 @@ func TestCORSWrapperKeepsEventStreamFlushing(t *testing.T) {
 	}
 	if got := resp.Header.Get("Access-Control-Expose-Headers"); got != "Mcp-Session-Id, WWW-Authenticate" {
 		t.Errorf("Expose-Headers = %q", got)
+	}
+}
+
+// An empty first WWW-Authenticate must not hide a later one from the check.
+func TestBackendChallengeAfterEmptyHeaderNotExposed(t *testing.T) {
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header()["Www-Authenticate"] = []string{"", upstreamChallenge}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(be.Close)
+	h, _ := testHandler(t, upstreamCfg(be, nil))
+	hdr := mcpPost(h, nil).Result().Header
+	if got := hdr.Get("Access-Control-Expose-Headers"); strings.Contains(got, "WWW-Authenticate") {
+		t.Errorf("Expose-Headers = %q lists WWW-Authenticate for a backend challenge", got)
+	}
+}
+
+// A backend that sends 103 Early Hints with CORS headers must not leak them,
+// and the gateway's own CORS headers must still be on the final reply.
+func TestBackendEarlyHintsCORSHeaders(t *testing.T) {
+	be := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "https://evil.example")
+		w.Header().Set("Link", "</x.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Link")
+		w.Header().Set("WWW-Authenticate", upstreamChallenge)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(be.Close)
+	h, _ := testHandler(t, upstreamCfg(be, nil))
+	gw := httptest.NewServer(h)
+	t.Cleanup(gw.Close)
+
+	var interim http.Header
+	trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, hd textproto.MIMEHeader) error {
+		interim = http.Header(hd)
+		return nil
+	}}
+	req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace),
+		http.MethodPost, gw.URL+"/mcp/real", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Origin", "https://app.example.com")
+	req.Header.Set("Content-Type", "application/json")
+	req.Host = "localhost"
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if got := interim.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Errorf("103 reply carried Allow-Origin %q", got)
+	}
+	if got := resp.Header["Access-Control-Allow-Origin"]; len(got) != 1 || got[0] != "https://app.example.com" {
+		t.Errorf("final Allow-Origin = %q, want only the gateway's", got)
+	}
+	if got := resp.Header.Get("Access-Control-Allow-Methods"); got == "" {
+		t.Error("gateway's Allow-Methods lost after the 103")
+	}
+	if got := resp.Header.Get("Access-Control-Expose-Headers"); strings.Contains(got, "WWW-Authenticate") {
+		t.Errorf("Expose-Headers = %q lists a backend challenge", got)
 	}
 }

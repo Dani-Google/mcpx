@@ -1016,7 +1016,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			delete(resp.Header, k)
 		}
 	}
-	if resp.Header.Get("WWW-Authenticate") != "" {
+	if len(resp.Header.Values("WWW-Authenticate")) > 0 {
 		cors.MarkUpstreamChallenge(resp.Request.Context())
 	}
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
