@@ -329,10 +329,17 @@ func (r *Report) WriteJSON(w io.Writer) error {
 	for s := SevInfo; s <= SevCritical; s++ {
 		sum.Findings[s.String()] = c[s]
 	}
+	// Print redacted copies: args and url often carry credentials.
+	safe := *r
+	safe.Servers = make([]ServerResult, len(r.Servers))
+	for i, s := range r.Servers {
+		s.Args, s.URL = redactArgs(s.Args), redactURL(s.URL)
+		safe.Servers[i] = s
+	}
 	out := struct {
 		*Report
 		Summary summary `json:"summary"`
-	}{r, sum}
+	}{&safe, sum}
 	if out.Findings == nil {
 		out.Findings = []Finding{}
 	}
