@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: Build
         run: go build ./...
       - name: Test
@@ -64,6 +65,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
@@ -79,6 +81,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: Fuzz FuzzParseRequest
         run: go test ./internal/mcp -run '^$' -fuzz '^FuzzParseRequest$' -fuzztime 30s
       - name: Fuzz FuzzParseToolsListResult
@@ -98,6 +101,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: gitleaks
         run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --no-banner --redact .
 
@@ -124,6 +128,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: actionlint
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml examples/ci/mcpx-scan.yml
 
@@ -139,6 +144,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+          check-latest: true
       - name: Scan with fail-on none (must pass)
         id: pass
         uses: ./
