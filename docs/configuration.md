@@ -293,7 +293,7 @@ cors:
   enabled: true
   allowed_origins: ["https://app.example.com"]
   allowed_methods: [GET, POST, DELETE, OPTIONS]
-  allowed_headers: [Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID]
+  allowed_headers: [Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID]
   max_age: "86400"                               # preflight cache, seconds
 ```
 
@@ -301,12 +301,12 @@ cors:
 |---|---|---|
 | `allowed_origins` | none with `enabled: true` (every request that has an `Origin` is refused, see below) | `Access-Control-Allow-Origin` |
 | `allowed_methods` | `GET, POST, DELETE, OPTIONS` | `Access-Control-Allow-Methods` |
-| `allowed_headers` | `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID` | `Access-Control-Allow-Headers` |
+| `allowed_headers` | `Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID` | `Access-Control-Allow-Headers` |
 | `max_age` | `86400` | `Access-Control-Max-Age` |
 
 `allowed_methods`, `allowed_headers` and `max_age` each fall back to their default when left out or empty. A list you do set replaces the default, it is not added to it: if you set `allowed_headers` to add a header of your own, keep the default entries your client needs. A blank entry in `allowed_methods` or `allowed_headers` (`""`, or only spaces) fails the config load with the field named, for example `cors.allowed_headers[1]: entry is empty`.
 
-The defaults cover what a browser client of the MCP Streamable HTTP transport sends ([spec 2025-06-18, Transports](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)): it POSTs messages, may GET an SSE stream and should DELETE to end a session; after `initialize` it must send `MCP-Protocol-Version` on every request, and `Mcp-Session-Id` when the server set one; it sends `Last-Event-ID` to resume a stream. A client that sends any other header that is not [CORS-safelisted](https://fetch.spec.whatwg.org/#cors-safelisted-request-header) needs it added to `allowed_headers`.
+The defaults cover what a browser client of the MCP Streamable HTTP transport sends ([spec 2026-07-28, Transports](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)): it POSTs messages, may GET an SSE stream and should DELETE to end a session; after `initialize` it must send `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` on every request, and `Mcp-Session-Id` when the server set one; it sends `Last-Event-ID` to resume a stream. A client that sends any other header that is not [CORS-safelisted](https://fetch.spec.whatwg.org/#cors-safelisted-request-header) needs it added to `allowed_headers`.
 
 mcpx also sends `Access-Control-Expose-Headers: Mcp-Session-Id, WWW-Authenticate` with every CORS reply. This lets page JavaScript read the session id from the `initialize` reply and the OAuth challenge from a `401` response. This header is fixed and has no config field.
 
