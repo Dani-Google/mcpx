@@ -36,7 +36,7 @@ type Config struct {
 	// AllowedHeaders is sent as Access-Control-Allow-Headers. Entries are
 	// trimmed and blank ones dropped; when nothing is left it defaults to
 	// Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id,
-	// MCP-Protocol-Version, Last-Event-ID.
+	// MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID.
 	AllowedHeaders []string
 
 	// MaxAge is the preflight cache duration in seconds. Defaults to 86400 (24h).
@@ -73,10 +73,10 @@ const exposeHeaders = "Mcp-Session-Id, WWW-Authenticate"
 
 // DefaultConfig returns the default CORS configuration: any origin, and the
 // methods and request headers a browser client of the MCP Streamable HTTP
-// transport uses (spec 2025-06-18, basic/transports). The client POSTs
+// transport uses (spec 2026-07-28, basic/transports). The client POSTs
 // messages, may GET an SSE stream and should DELETE to end a session. After
 // initialize it must send Mcp-Session-Id (when the server set one) and
-// MCP-Protocol-Version on every request, and it sends Last-Event-ID to
+// MCP-Protocol-Version, Mcp-Method, and Mcp-Name on every request, and it sends Last-Event-ID to
 // resume a stream.
 func DefaultConfig() Config {
 	return Config{
@@ -89,6 +89,8 @@ func DefaultConfig() Config {
 			"X-Request-ID",
 			"Mcp-Session-Id",
 			"MCP-Protocol-Version",
+			"Mcp-Method",
+			"Mcp-Name",
 			"Last-Event-ID",
 		},
 		MaxAge: "86400",
