@@ -73,11 +73,12 @@ const exposeHeaders = "Mcp-Session-Id, WWW-Authenticate"
 
 // DefaultConfig returns the default CORS configuration: any origin, and the
 // methods and request headers a browser client of the MCP Streamable HTTP
-// transport uses (spec 2026-07-28, basic/transports). The client POSTs
+// transport uses (spec 2025-06-18, basic/transports). The client POSTs
 // messages, may GET an SSE stream and should DELETE to end a session. After
 // initialize it must send Mcp-Session-Id (when the server set one) and
-// MCP-Protocol-Version, Mcp-Method, and Mcp-Name on every request, and it sends Last-Event-ID to
-// resume a stream.
+// MCP-Protocol-Version on every request, and it sends Last-Event-ID to
+// resume a stream. The 2026-07-28 revision adds Mcp-Method (every request)
+// and Mcp-Name (only tools/call, resources/read and prompts/get).
 func DefaultConfig() Config {
 	return Config{
 		AllowedOrigins: []string{"*"},
