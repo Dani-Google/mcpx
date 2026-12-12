@@ -406,7 +406,7 @@ func TestCORSConfigReachesMiddleware(t *testing.T) {
 	}
 	const (
 		defMethods = "GET, POST, DELETE, OPTIONS"
-		defHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID"
+		defHeaders = "Content-Type, Authorization, X-API-Key, X-Request-ID, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Last-Event-ID"
 	)
 	tests := []struct {
 		name                                             string
