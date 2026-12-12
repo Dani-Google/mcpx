@@ -14,8 +14,10 @@
 package cors
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 )
@@ -69,7 +71,109 @@ func normalizeOrigin(o string) string {
 // Management). OAuth clients also need to read WWW-Authenticate on 401
 // responses to discover protected resource metadata. Neither header is
 // CORS-safelisted, so page JavaScript can read them only when exposed.
+//
+// WWW-Authenticate is exposed only when the gateway wrote the challenge. A
+// backend's own challenge (see MarkUpstreamChallenge) is still sent to the
+// client but not exposed, so page JavaScript cannot read it.
 const exposeHeaders = "Mcp-Session-Id, WWW-Authenticate"
+
+// exposeHeadersUpstream is used when the reply carries a backend's challenge.
+const exposeHeadersUpstream = "Mcp-Session-Id"
+
+type ctxKey struct{}
+
+// MarkUpstreamChallenge records that the reply being built carries a
+// WWW-Authenticate header that came from a backend, not from the gateway. It
+// does nothing outside a request served by Middleware.
+func MarkUpstreamChallenge(ctx context.Context) {
+	if f, ok := ctx.Value(ctxKey{}).(*atomic.Bool); ok {
+		f.Store(true)
+	}
+}
+
+// exposeWriter swaps the Expose-Headers value just before the reply header is
+// sent, once the proxy has said whether a backend's challenge is in it.
+type exposeWriter struct {
+	http.ResponseWriter
+	upstream *atomic.Bool
+	// own is the gateway's CORS headers and Vary, taken before the backend
+	// is called. ReverseProxy clears the header map after an interim reply
+	// (103 Early Hints), so the final reply gets them back from here.
+	own  http.Header
+	sent bool
+}
+
+func newExposeWriter(w http.ResponseWriter, upstream *atomic.Bool) *exposeWriter {
+	own := http.Header{}
+	for k, v := range w.Header() {
+		if strings.HasPrefix(k, "Access-Control-") || k == "Vary" {
+			own[k] = append([]string(nil), v...)
+		}
+	}
+	return &exposeWriter{ResponseWriter: w, upstream: upstream, own: own}
+}
+
+func (w *exposeWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		// Interim reply: the backend's headers are in the map. Its CORS
+		// headers must not go out, and the gateway's own are not meant for
+		// an interim reply either.
+		h := w.Header()
+		for k := range h {
+			if strings.HasPrefix(k, "Access-Control-") {
+				delete(h, k)
+			}
+		}
+		w.ResponseWriter.WriteHeader(code)
+		return
+	}
+	if !w.sent {
+		w.sent = true
+		h := w.Header()
+		// Put back what a cleared map lost.
+		for k, v := range w.own {
+			if k == "Vary" {
+				for _, want := range v {
+					if !containsValue(h["Vary"], want) {
+						h.Add("Vary", want)
+					}
+				}
+			} else if _, ok := h[k]; !ok {
+				h[k] = append([]string(nil), v...)
+			}
+		}
+		if w.upstream.Load() {
+			h.Set("Access-Control-Expose-Headers", exposeHeadersUpstream)
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func containsValue(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *exposeWriter) Write(b []byte) (int, error) {
+	if !w.sent {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *exposeWriter) Flush() {
+	if !w.sent {
+		w.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap lets http.ResponseController reach the real writer.
+func (w *exposeWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // DefaultConfig returns the default CORS configuration: any origin, and the
 // methods and request headers a browser client of the MCP Streamable HTTP
@@ -200,6 +304,8 @@ func Middleware(cfg Config, next http.Handler) http.Handler {
 			return
 		}
 
-		next.ServeHTTP(w, r)
+		upstream := new(atomic.Bool)
+		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, upstream))
+		next.ServeHTTP(newExposeWriter(w, upstream), r)
 	})
 }

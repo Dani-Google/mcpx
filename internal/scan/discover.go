@@ -38,9 +38,9 @@ type Server struct {
 // connects to.
 func (s Server) Target() string {
 	if s.Transport == "stdio" {
-		return strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " "))
+		return strings.TrimSpace(redactArg(s.Command) + " " + strings.Join(redactArgsFor(s.Command, s.Args), " "))
 	}
-	return s.URL
+	return redactURL(s.URL)
 }
 
 // identity is used to de-duplicate a server that several clients configure

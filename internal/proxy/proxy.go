@@ -24,6 +24,7 @@ import (
 	"github.com/rohitgollarahalli/mcpx/internal/cache"
 	"github.com/rohitgollarahalli/mcpx/internal/clientip"
 	"github.com/rohitgollarahalli/mcpx/internal/config"
+	"github.com/rohitgollarahalli/mcpx/internal/cors"
 	"github.com/rohitgollarahalli/mcpx/internal/dlp"
 	"github.com/rohitgollarahalli/mcpx/internal/httperr"
 	"github.com/rohitgollarahalli/mcpx/internal/integrity"
@@ -1005,6 +1006,21 @@ func (g *Gateway) serveStdio(w http.ResponseWriter, r *http.Request, b *Backend,
 // pinning and policy-based tool filtering before the body reaches the client.
 // All other responses pass through untouched.
 func (g *Gateway) modifyResponse(resp *http.Response) error {
+	// The gateway is the only source of CORS headers on /mcp/ replies. A
+	// backend's own Access-Control-* headers would be added to the gateway's
+	// (a second Allow-Origin value, or credentials the gateway never
+	// allowed). A backend's WWW-Authenticate still reaches the client, as
+	// before, but the gateway does not list it in Expose-Headers, so page
+	// JavaScript cannot read it. The gateway's own 401 is written before the
+	// proxy runs and is not affected.
+	for k := range resp.Header {
+		if strings.HasPrefix(k, "Access-Control-") {
+			delete(resp.Header, k)
+		}
+	}
+	if len(resp.Header.Values("WWW-Authenticate")) > 0 {
+		cors.MarkUpstreamChallenge(resp.Request.Context())
+	}
 	info, _ := resp.Request.Context().Value(ctxKeyReqInfo).(*reqInfo)
 	// The headers are here. An event stream is free of request_timeout from
 	// now on; for any other reply the rest of the time applies to its body.
